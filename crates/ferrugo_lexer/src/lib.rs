@@ -150,8 +150,14 @@ impl Lexer<'_> {
     }
 
     fn ident(&mut self, start: BytePos) -> TokenKind {
+        let c0 = self.cursor.first();
+        // Prefixed string/char literals (`b'…'`, `r"…"`, `br#"…"#`, `c"…"`, …) must be
+        // recognised before falling through to ordinary identifiers.
+        if let Some(kind) = self.try_prefixed_literal(start, c0) {
+            return kind;
+        }
         // Raw identifier: `r#name`.
-        if self.cursor.first() == 'r' && self.cursor.second() == '#' && is_id_start(self.cursor.third()) {
+        if c0 == 'r' && self.cursor.second() == '#' && is_id_start(self.cursor.third()) {
             self.cursor.bump(); // r
             self.cursor.bump(); // #
             let name_start = self.cursor.pos();
@@ -162,6 +168,49 @@ impl Lexer<'_> {
         self.cursor.bump();
         self.cursor.eat_while(is_id_continue);
         TokenKind::Ident(self.atom_between(start, self.cursor.pos()))
+    }
+
+    /// Recognises the prefixed literal forms `r"…"`, `b'…'`, `b"…"`, `c"…"` and their raw
+    /// variants `br"…"`/`cr"…"` (with any number of hashes). Returns `None` for ordinary
+    /// identifiers that merely begin with `r`/`b`/`c` (e.g. `bool`, `crate`, `return`).
+    fn try_prefixed_literal(&mut self, start: BytePos, c0: char) -> Option<TokenKind> {
+        let rest = self.cursor.as_str();
+        match c0 {
+            // `r"…"` / `r#"…"#` (any number of hashes), but not the raw identifier `r#name`.
+            'r' if raw_string_follows(rest.get(1..).unwrap_or("")) => {
+                self.cursor.bump(); // r
+                Some(self.raw_string(start, LitKind::Str))
+            }
+            'b' => match self.cursor.second() {
+                '\'' => {
+                    self.cursor.bump(); // b
+                    Some(self.scan_char_like(start, LitKind::Byte))
+                }
+                '"' => {
+                    self.cursor.bump(); // b
+                    Some(self.scan_string_like(start, LitKind::ByteStr))
+                }
+                'r' if raw_string_follows(rest.get(2..).unwrap_or("")) => {
+                    self.cursor.bump(); // b
+                    self.cursor.bump(); // r
+                    Some(self.raw_string(start, LitKind::ByteStr))
+                }
+                _ => None,
+            },
+            'c' => match self.cursor.second() {
+                '"' => {
+                    self.cursor.bump(); // c
+                    Some(self.scan_string_like(start, LitKind::CStr))
+                }
+                'r' if raw_string_follows(rest.get(2..).unwrap_or("")) => {
+                    self.cursor.bump(); // c
+                    self.cursor.bump(); // r
+                    Some(self.raw_string(start, LitKind::CStr))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn number(&mut self, start: BytePos) -> TokenKind {
@@ -225,35 +274,7 @@ impl Lexer<'_> {
     }
 
     fn string(&mut self, start: BytePos) -> TokenKind {
-        self.cursor.bump(); // opening quote
-        let content_start = self.cursor.pos();
-        let mut content_end = content_start;
-        let mut terminated = false;
-        while !self.cursor.is_eof() {
-            match self.cursor.first() {
-                '"' => {
-                    content_end = self.cursor.pos();
-                    self.cursor.bump();
-                    terminated = true;
-                    break;
-                }
-                '\\' => {
-                    self.cursor.bump();
-                    self.cursor.bump(); // skip the escaped character
-                }
-                _ => {
-                    self.cursor.bump();
-                }
-            }
-        }
-        if !terminated {
-            content_end = self.cursor.pos();
-            self.error(Span::new(start, content_end), ErrorCode::UNTERMINATED, "unterminated string literal");
-        }
-        let symbol = self.atom_between(content_start, content_end);
-        let suffix = self.lex_suffix();
-        let kind = if terminated { LitKind::Str } else { LitKind::Err };
-        TokenKind::Literal(Lit { kind, symbol, suffix })
+        self.scan_string_like(start, LitKind::Str)
     }
 
     fn char_or_lifetime(&mut self, start: BytePos) -> TokenKind {
@@ -264,24 +285,31 @@ impl Lexer<'_> {
             self.cursor.eat_while(is_id_continue);
             return TokenKind::Lifetime(self.atom_between(name_start, self.cursor.pos()));
         }
+        self.scan_char_like(start, LitKind::Char)
+    }
 
-        self.cursor.bump(); // opening '
+    /// Scans a `quote`-delimited literal body with `\`-escapes, assuming the opening
+    /// delimiter is the current character. Returns the interned content and whether the
+    /// closing delimiter was found.
+    fn scan_quoted(&mut self, quote: char) -> (Atom, bool) {
+        self.cursor.bump(); // opening delimiter
         let content_start = self.cursor.pos();
         let mut content_end = content_start;
         let mut terminated = false;
         while !self.cursor.is_eof() {
-            match self.cursor.first() {
-                '\'' => {
-                    content_end = self.cursor.pos();
-                    self.cursor.bump();
-                    terminated = true;
-                    break;
-                }
+            let c = self.cursor.first();
+            if c == quote {
+                content_end = self.cursor.pos();
+                self.cursor.bump();
+                terminated = true;
+                break;
+            }
+            match c {
                 '\\' => {
                     self.cursor.bump();
-                    self.cursor.bump();
+                    self.cursor.bump(); // skip the escaped character
                 }
-                '\n' => break,
+                '\n' if quote == '\'' => break, // character literals do not span lines
                 _ => {
                     self.cursor.bump();
                 }
@@ -289,12 +317,66 @@ impl Lexer<'_> {
         }
         if !terminated {
             content_end = self.cursor.pos();
-            self.error(Span::new(start, content_end), ErrorCode::UNTERMINATED, "unterminated character literal");
+        }
+        (self.atom_between(content_start, content_end), terminated)
+    }
+
+    fn scan_string_like(&mut self, start: BytePos, kind: LitKind) -> TokenKind {
+        let (symbol, terminated) = self.scan_quoted('"');
+        if !terminated {
+            self.error(Span::new(start, self.cursor.pos()), ErrorCode::UNTERMINATED, "unterminated string literal");
+        }
+        let suffix = self.lex_suffix();
+        TokenKind::Literal(Lit { kind: if terminated { kind } else { LitKind::Err }, symbol, suffix })
+    }
+
+    fn scan_char_like(&mut self, start: BytePos, kind: LitKind) -> TokenKind {
+        let (symbol, terminated) = self.scan_quoted('\'');
+        if !terminated {
+            self.error(Span::new(start, self.cursor.pos()), ErrorCode::UNTERMINATED, "unterminated character literal");
+        }
+        let suffix = self.lex_suffix();
+        TokenKind::Literal(Lit { kind: if terminated { kind } else { LitKind::Err }, symbol, suffix })
+    }
+
+    /// Scans a raw string `r"…"` / `r#"…"#` (the `r` and any `b`/`c` prefix already
+    /// consumed). Counts opening hashes and scans until a matching `"###…` is found.
+    fn raw_string(&mut self, start: BytePos, kind: LitKind) -> TokenKind {
+        let mut hashes = 0usize;
+        while self.cursor.first() == '#' {
+            self.cursor.bump();
+            hashes += 1;
+        }
+        if !self.cursor.eat('"') {
+            self.error(Span::new(start, self.cursor.pos()), ErrorCode::INVALID_LITERAL, "malformed raw string literal");
+            return TokenKind::Literal(Lit { kind: LitKind::Err, symbol: Atom::new(""), suffix: None });
+        }
+        let content_start = self.cursor.pos();
+        let mut close = String::with_capacity(hashes + 1);
+        close.push('"');
+        for _ in 0..hashes {
+            close.push('#');
+        }
+        let mut content_end = content_start;
+        let mut terminated = false;
+        while !self.cursor.is_eof() {
+            if self.cursor.as_str().starts_with(&close) {
+                content_end = self.cursor.pos();
+                for _ in 0..close.len() {
+                    self.cursor.bump();
+                }
+                terminated = true;
+                break;
+            }
+            self.cursor.bump();
+        }
+        if !terminated {
+            content_end = self.cursor.pos();
+            self.error(Span::new(start, content_end), ErrorCode::UNTERMINATED, "unterminated raw string literal");
         }
         let symbol = self.atom_between(content_start, content_end);
         let suffix = self.lex_suffix();
-        let kind = if terminated { LitKind::Char } else { LitKind::Err };
-        TokenKind::Literal(Lit { kind, symbol, suffix })
+        TokenKind::Literal(Lit { kind: if terminated { kind } else { LitKind::Err }, symbol, suffix })
     }
 
     fn lex_suffix(&mut self) -> Option<Atom> {
@@ -494,6 +576,13 @@ fn is_whitespace(c: char) -> bool {
     )
 }
 
+/// Whether `s` (the source immediately after a raw-string prefix like `r`/`br`/`cr`)
+/// begins a raw string: zero or more `#` followed by a `"`.
+fn raw_string_follows(s: &str) -> bool {
+    let after_hashes = s.trim_start_matches('#');
+    after_hashes.starts_with('"')
+}
+
 fn is_id_start(c: char) -> bool {
     c == '_' || c.is_ascii_alphabetic() || (!c.is_ascii() && unicode_ident::is_xid_start(c))
 }
@@ -585,6 +674,49 @@ mod tests {
     #[test]
     fn unterminated_string_recovers_with_diagnostic() {
         let result = lex("\"oops");
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(matches!(result.tokens.first().map(|t| &t.kind), Some(TokenKind::Literal(l)) if l.kind == LitKind::Err));
+    }
+
+    fn one_lit(src: &str) -> Lit {
+        let result = lex(src);
+        assert!(result.diagnostics.is_empty(), "unexpected diagnostics for {src:?}: {:?}", result.diagnostics);
+        match result.tokens.into_iter().next().map(|t| t.kind) {
+            Some(TokenKind::Literal(l)) => l,
+            other => panic!("expected a literal for {src:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn raw_strings_with_hashes() {
+        assert_eq!(one_lit("r\"raw\""), Lit { kind: LitKind::Str, symbol: Atom::new("raw"), suffix: None });
+        // The inner `"# ` does not close `r##"…"##`.
+        let l = one_lit("r##\"a \"# b\"##");
+        assert_eq!(l.kind, LitKind::Str);
+        assert_eq!(l.symbol, "a \"# b");
+    }
+
+    #[test]
+    fn byte_and_c_string_prefixes() {
+        assert_eq!(one_lit("b'x'").kind, LitKind::Byte);
+        assert_eq!(one_lit("b\"bytes\""), Lit { kind: LitKind::ByteStr, symbol: Atom::new("bytes"), suffix: None });
+        assert_eq!(one_lit("c\"cstr\"").kind, LitKind::CStr);
+        assert_eq!(one_lit("br#\"raw bytes\"#").kind, LitKind::ByteStr);
+        assert_eq!(one_lit("cr\"raw c\"").kind, LitKind::CStr);
+    }
+
+    #[test]
+    fn prefix_letters_still_lex_as_identifiers() {
+        // `b`, `c`, `r`-initial words that are not literals stay identifiers.
+        for word in ["bool", "crate", "return", "br", "cr", "b_var"] {
+            let k = kinds(word);
+            assert_eq!(k.first(), Some(&TokenKind::Ident(Atom::new(word))), "{word} should be an identifier");
+        }
+    }
+
+    #[test]
+    fn unterminated_raw_string_recovers() {
+        let result = lex("r#\"never closed");
         assert_eq!(result.diagnostics.len(), 1);
         assert!(matches!(result.tokens.first().map(|t| &t.kind), Some(TokenKind::Literal(l)) if l.kind == LitKind::Err));
     }

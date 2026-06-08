@@ -48,6 +48,12 @@ impl<'a> Cursor<'a> {
         self.rest.is_empty()
     }
 
+    /// The not-yet-consumed source, for variable-length lookahead (e.g. raw-string
+    /// closing delimiters).
+    pub(crate) fn as_str(&self) -> &'a str {
+        self.rest
+    }
+
     /// Consumes and returns the next character, if any.
     pub(crate) fn bump(&mut self) -> Option<char> {
         let c = self.rest.chars().next()?;
