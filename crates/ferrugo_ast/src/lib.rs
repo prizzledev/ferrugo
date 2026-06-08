@@ -330,16 +330,70 @@ mod node {
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct Fn {
         pub ident: Ident,
+        pub generics: Generics,
         pub inputs: Vec<Param>,
         pub output: Option<Type>,
         /// `None` for a function with no body (e.g. a trait method declaration).
         pub body: Option<Block>,
     }
 
+    /// Generic parameters and an optional where-clause, as on `fn f<T>() where T: Bound`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+    pub struct Generics {
+        pub params: Vec<GenericParam>,
+        pub where_clause: Option<WhereClause>,
+    }
+
+    /// One generic parameter, with its bounds (`T: A + B`, `'a: 'b`, `const N: usize`).
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct GenericParam {
+        pub span: Span,
+        pub kind: GenericParamKind,
+        pub bounds: Vec<GenericBound>,
+    }
+
+    /// The flavour of a [`GenericParam`].
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum GenericParamKind {
+        Lifetime(Lifetime),
+        Type(Ident),
+        Const(Ident, Type),
+    }
+
+    /// A bound such as `Display` or `'a`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum GenericBound {
+        Trait(Path),
+        Outlives(Lifetime),
+    }
+
+    /// A `where` clause.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct WhereClause {
+        pub span: Span,
+        pub predicates: Vec<WherePredicate>,
+    }
+
+    /// One predicate of a where-clause (`T: Bound` or `'a: 'b`).
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct WherePredicate {
+        pub span: Span,
+        pub bounded: WhereBounded,
+        pub bounds: Vec<GenericBound>,
+    }
+
+    /// What a [`WherePredicate`] constrains.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum WhereBounded {
+        Type(Type),
+        Lifetime(Lifetime),
+    }
+
     /// A `struct` definition.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct StructDef {
         pub ident: Ident,
+        pub generics: Generics,
         pub body: VariantData,
     }
 
@@ -367,6 +421,7 @@ mod node {
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct EnumDef {
         pub ident: Ident,
+        pub generics: Generics,
         pub variants: Vec<Variant>,
     }
 
@@ -384,6 +439,7 @@ mod node {
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct TypeAlias {
         pub ident: Ident,
+        pub generics: Generics,
         pub ty: Option<Type>,
     }
 

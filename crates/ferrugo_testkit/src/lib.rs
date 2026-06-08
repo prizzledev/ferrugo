@@ -162,6 +162,25 @@ mod tests {
     }
 
     #[test]
+    fn generic_parameters_round_trip() {
+        assert_structural_idempotent("fn id<T>(x: T) -> T { x }");
+        assert_structural_idempotent("fn f<'a, T>(x: &'a T) {}");
+        assert_structural_idempotent("struct Wrapper<T> { value: T }");
+        assert_structural_idempotent("enum Either<L, R> { Left(L), Right(R) }");
+        assert_structural_idempotent("type Pair<A, B> = (A, B);");
+        assert_structural_idempotent("struct Buffer<const N: usize> { data: [u8; N] }");
+    }
+
+    #[test]
+    fn bounds_and_where_clauses_round_trip() {
+        assert_structural_idempotent("fn print<T: Display>(x: T) {}");
+        assert_structural_idempotent("fn print<T: Display + Clone>(x: T) {}");
+        assert_structural_idempotent("fn f<T>(x: T) where T: Display + Clone {}");
+        assert_structural_idempotent("struct S<T> where T: Ord { items: Vec<T> }");
+        assert_structural_idempotent("fn longest<'a>(x: &'a str, y: &'a str) -> &'a str where 'a: 'a { x }");
+    }
+
+    #[test]
     fn turbofish_round_trips() {
         assert_structural_idempotent("fn f() { let v = Vec::<i32>::new(); }");
         assert_structural_idempotent("fn f() { collect::<Vec<i32>>(); }");

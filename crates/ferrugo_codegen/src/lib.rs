@@ -16,9 +16,10 @@
 
 use ferrugo_ast::{
     AttrStyle, Attribute, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn, GenericArg,
-    GenericArgs, Ident, Item, ItemKind, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, StaticItem,
-    Stmt, StmtKind, StructDef, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant, VariantData,
-    Visibility, VisibilityKind, expr_precedence,
+    GenericArgs, GenericBound, GenericParam, GenericParamKind, Ident, Item, ItemKind, Lifetime, Lit, LitKind,
+    Local, ModItem, Param, Pat, PatKind, Path, StaticItem, Stmt, StmtKind, StructDef, Type, TypeAlias,
+    TypeKind, UnOp, UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind, WhereBounded,
+    WhereClause, WherePredicate, expr_precedence,
 };
 use ferrugo_ast::{PREC_PREFIX, PREC_UNAMBIGUOUS};
 
@@ -158,13 +159,19 @@ fn emit_item(item: &Item, p: &mut Printer) {
 fn emit_struct(s: &StructDef, p: &mut Printer) {
     p.word("struct ");
     emit_ident(&s.ident, p);
+    emit_generic_params(&s.generics.params, p);
     match &s.body {
-        VariantData::Unit => p.word(";"),
+        VariantData::Unit => {
+            emit_where(s.generics.where_clause.as_ref(), p);
+            p.word(";");
+        }
         VariantData::Tuple(fields) => {
             emit_tuple_fields(fields, p);
+            emit_where(s.generics.where_clause.as_ref(), p);
             p.word(";");
         }
         VariantData::Named(fields) => {
+            emit_where(s.generics.where_clause.as_ref(), p);
             p.word(" ");
             emit_named_fields(fields, p);
         }
@@ -211,6 +218,8 @@ fn emit_field(field: &FieldDef, p: &mut Printer) {
 fn emit_enum(e: &EnumDef, p: &mut Printer) {
     p.word("enum ");
     emit_ident(&e.ident, p);
+    emit_generic_params(&e.generics.params, p);
+    emit_where(e.generics.where_clause.as_ref(), p);
     if e.variants.is_empty() {
         p.word(" {}");
         return;
@@ -246,6 +255,8 @@ fn emit_variant(variant: &Variant, p: &mut Printer) {
 fn emit_type_alias(t: &TypeAlias, p: &mut Printer) {
     p.word("type ");
     emit_ident(&t.ident, p);
+    emit_generic_params(&t.generics.params, p);
+    emit_where(t.generics.where_clause.as_ref(), p);
     if let Some(ty) = &t.ty {
         p.word(" = ");
         emit_type(ty, p);
@@ -354,6 +365,7 @@ fn emit_attr(attr: &Attribute, p: &mut Printer) {
 fn emit_fn(f: &Fn, p: &mut Printer) {
     p.word("fn ");
     emit_ident(&f.ident, p);
+    emit_generic_params(&f.generics.params, p);
     p.word("(");
     for (i, param) in f.inputs.iter().enumerate() {
         if i > 0 {
@@ -366,6 +378,7 @@ fn emit_fn(f: &Fn, p: &mut Printer) {
         p.word(" -> ");
         emit_type(output, p);
     }
+    emit_where(f.generics.where_clause.as_ref(), p);
     match &f.body {
         Some(body) => {
             p.word(" ");
@@ -373,6 +386,73 @@ fn emit_fn(f: &Fn, p: &mut Printer) {
         }
         None => p.word(";"),
     }
+}
+
+fn emit_lifetime(lt: &Lifetime, p: &mut Printer) {
+    p.word("'");
+    p.word(lt.ident.name.as_str());
+}
+
+fn emit_generic_params(params: &[GenericParam], p: &mut Printer) {
+    if params.is_empty() {
+        return;
+    }
+    p.word("<");
+    for (i, param) in params.iter().enumerate() {
+        if i > 0 {
+            p.word(", ");
+        }
+        match &param.kind {
+            GenericParamKind::Lifetime(lt) => emit_lifetime(lt, p),
+            GenericParamKind::Type(ident) => emit_ident(ident, p),
+            GenericParamKind::Const(ident, ty) => {
+                p.word("const ");
+                emit_ident(ident, p);
+                p.word(": ");
+                emit_type(ty, p);
+            }
+        }
+        if !param.bounds.is_empty() {
+            p.word(": ");
+            emit_bounds(&param.bounds, p);
+        }
+    }
+    p.word(">");
+}
+
+fn emit_bounds(bounds: &[GenericBound], p: &mut Printer) {
+    for (i, bound) in bounds.iter().enumerate() {
+        if i > 0 {
+            p.word(" + ");
+        }
+        match bound {
+            GenericBound::Trait(path) => emit_path(path, p),
+            GenericBound::Outlives(lt) => emit_lifetime(lt, p),
+        }
+    }
+}
+
+fn emit_where(where_clause: Option<&WhereClause>, p: &mut Printer) {
+    let Some(wc) = where_clause else { return };
+    if wc.predicates.is_empty() {
+        return;
+    }
+    p.word(" where ");
+    for (i, pred) in wc.predicates.iter().enumerate() {
+        if i > 0 {
+            p.word(", ");
+        }
+        emit_where_predicate(pred, p);
+    }
+}
+
+fn emit_where_predicate(pred: &WherePredicate, p: &mut Printer) {
+    match &pred.bounded {
+        WhereBounded::Type(ty) => emit_type(ty, p),
+        WhereBounded::Lifetime(lt) => emit_lifetime(lt, p),
+    }
+    p.word(": ");
+    emit_bounds(&pred.bounds, p);
 }
 
 fn emit_param(param: &Param, p: &mut Printer) {
@@ -451,8 +531,7 @@ fn emit_type(ty: &Type, p: &mut Printer) {
         TypeKind::Ref(lifetime, is_mut, inner) => {
             p.word("&");
             if let Some(lt) = lifetime {
-                p.word("'");
-                p.word(lt.ident.name.as_str());
+                emit_lifetime(lt, p);
                 p.word(" ");
             }
             if *is_mut {
@@ -514,10 +593,7 @@ fn emit_generic_args(args: &GenericArgs, p: &mut Printer) {
 fn emit_generic_arg(arg: &GenericArg, p: &mut Printer) {
     match arg {
         GenericArg::Type(ty) => emit_type(ty, p),
-        GenericArg::Lifetime(lt) => {
-            p.word("'");
-            p.word(lt.ident.name.as_str());
-        }
+        GenericArg::Lifetime(lt) => emit_lifetime(lt, p),
         GenericArg::Const(expr) => {
             // A literal const argument prints bare; anything else is braced.
             if matches!(expr.kind, ExprKind::Lit(_)) {
@@ -776,7 +852,13 @@ mod tests {
             Expr::new(ExprKind::Path(Path::from_ident(mk_ident("b"))), DUMMY_SP),
         );
         let block = Block { span: DUMMY_SP, stmts: vec![Stmt { span: DUMMY_SP, kind: StmtKind::Expr(Box::new(body_expr)) }] };
-        let f = Fn { ident: mk_ident("add"), inputs: vec![param("a"), param("b")], output: Some(i32_ty), body: Some(block) };
+        let f = Fn {
+            ident: mk_ident("add"),
+            generics: ferrugo_ast::Generics::default(),
+            inputs: vec![param("a"), param("b")],
+            output: Some(i32_ty),
+            body: Some(block),
+        };
         Crate {
             span: Span::new(ferrugo_common::BytePos(0), ferrugo_common::BytePos(0)),
             attrs: Vec::new(),

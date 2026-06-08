@@ -7,9 +7,10 @@
 
 use ferrugo_ast::{
     AttrStyle, Attribute, BinOp, BinOpKind, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn,
-    GenericArg, GenericArgs, Ident, Item, ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat,
-    PatKind, Path, PathSegment, StaticItem, Stmt, StmtKind, StructDef, Type, TypeAlias, TypeKind, UnOp,
-    UnOpKind, UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind,
+    GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Generics, Ident, Item, ItemKind,
+    Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment, StaticItem, Stmt,
+    StmtKind, StructDef, Type, TypeAlias, TypeKind, UnOp, UnOpKind, UseTree, UseTreeKind, Variant,
+    VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate,
 };
 use ferrugo_common::{Atom, BytePos, Diagnostic, DiagnosticSink, Edition, ErrorCode, Span, kw};
 use ferrugo_lexer::{Lit as LexLit, LitKind as LexLitKind, Token, TokenKind as Tk};
@@ -242,6 +243,111 @@ impl<'a> Parser<'a> {
         Item { span: self.span_from(lo), attrs, vis, kind }
     }
 
+    // ---- generics --------------------------------------------------------------------
+
+    fn parse_generics(&mut self) -> Generics {
+        if !self.check(&Tk::Lt) {
+            return Generics::default();
+        }
+        self.bump(); // `<`
+        let mut params = Vec::new();
+        while !self.at_gt() && !self.at_eof() {
+            let before = self.pos;
+            params.push(self.parse_generic_param());
+            if self.pos == before && self.pending.is_none() {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect_gt();
+        Generics { params, where_clause: None }
+    }
+
+    fn parse_generic_param(&mut self) -> GenericParam {
+        let lo = self.lo();
+        if let Tk::Lifetime(name) = self.cur().kind {
+            self.bump();
+            let span = self.span_from(lo);
+            let lifetime = Lifetime { span, ident: Ident { name, span, is_raw: false } };
+            let bounds = if self.eat(&Tk::Colon) { self.parse_bounds() } else { Vec::new() };
+            return GenericParam { span: self.span_from(lo), kind: GenericParamKind::Lifetime(lifetime), bounds };
+        }
+        if self.at_keyword(*kw::CONST) {
+            self.bump();
+            let ident = self.parse_ident();
+            self.expect(&Tk::Colon);
+            let ty = self.parse_type();
+            return GenericParam {
+                span: self.span_from(lo),
+                kind: GenericParamKind::Const(ident, ty),
+                bounds: Vec::new(),
+            };
+        }
+        let ident = self.parse_ident();
+        let bounds = if self.eat(&Tk::Colon) { self.parse_bounds() } else { Vec::new() };
+        GenericParam { span: self.span_from(lo), kind: GenericParamKind::Type(ident), bounds }
+    }
+
+    fn parse_bounds(&mut self) -> Vec<GenericBound> {
+        let mut bounds = Vec::new();
+        while let Some(bound) = self.parse_opt_bound() {
+            bounds.push(bound);
+            if !self.eat(&Tk::Plus) {
+                break;
+            }
+        }
+        bounds
+    }
+
+    fn parse_opt_bound(&mut self) -> Option<GenericBound> {
+        if let Tk::Lifetime(name) = self.cur().kind {
+            let lo = self.lo();
+            self.bump();
+            let span = self.span_from(lo);
+            return Some(GenericBound::Outlives(Lifetime { span, ident: Ident { name, span, is_raw: false } }));
+        }
+        if matches!(self.cur().kind, Tk::Ident(_) | Tk::RawIdent(_)) {
+            return Some(GenericBound::Trait(self.parse_path(PathStyle::Type)));
+        }
+        None
+    }
+
+    fn parse_opt_where(&mut self) -> Option<WhereClause> {
+        if !self.at_keyword(*kw::WHERE) {
+            return None;
+        }
+        let lo = self.lo();
+        self.bump(); // `where`
+        let mut predicates = Vec::new();
+        while !self.check(&Tk::OpenBrace) && !self.check(&Tk::Semi) && !self.check(&Tk::Eq) && !self.at_eof() {
+            let before = self.pos;
+            predicates.push(self.parse_where_predicate());
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        Some(WhereClause { span: self.span_from(lo), predicates })
+    }
+
+    fn parse_where_predicate(&mut self) -> WherePredicate {
+        let lo = self.lo();
+        let bounded = if let Tk::Lifetime(name) = self.cur().kind {
+            self.bump();
+            let span = self.span_from(lo);
+            WhereBounded::Lifetime(Lifetime { span, ident: Ident { name, span, is_raw: false } })
+        } else {
+            WhereBounded::Type(self.parse_type())
+        };
+        self.expect(&Tk::Colon);
+        let bounds = self.parse_bounds();
+        WherePredicate { span: self.span_from(lo), bounded, bounds }
+    }
+
     fn at_item_start(&self) -> bool {
         [*kw::FN, *kw::STRUCT, *kw::ENUM, *kw::TYPE, *kw::CONST, *kw::STATIC, *kw::USE, *kw::MOD, *kw::PUB]
             .iter()
@@ -251,17 +357,24 @@ impl<'a> Parser<'a> {
     fn parse_struct(&mut self) -> StructDef {
         self.eat_keyword(*kw::STRUCT);
         let ident = self.parse_ident();
-        let body = if self.check(&Tk::OpenBrace) {
-            self.parse_named_fields()
-        } else if self.check(&Tk::OpenParen) {
+        let mut generics = self.parse_generics();
+        let body = if self.check(&Tk::OpenParen) {
+            // Tuple struct: the where-clause follows the fields.
             let fields = self.parse_tuple_fields();
+            generics.where_clause = self.parse_opt_where();
             self.expect(&Tk::Semi);
             VariantData::Tuple(fields)
         } else {
-            self.expect(&Tk::Semi);
-            VariantData::Unit
+            // Named or unit struct: the where-clause precedes the body.
+            generics.where_clause = self.parse_opt_where();
+            if self.check(&Tk::OpenBrace) {
+                self.parse_named_fields()
+            } else {
+                self.expect(&Tk::Semi);
+                VariantData::Unit
+            }
         };
-        StructDef { ident, body }
+        StructDef { ident, generics, body }
     }
 
     fn parse_named_fields(&mut self) -> VariantData {
@@ -309,6 +422,8 @@ impl<'a> Parser<'a> {
     fn parse_enum(&mut self) -> EnumDef {
         self.eat_keyword(*kw::ENUM);
         let ident = self.parse_ident();
+        let mut generics = self.parse_generics();
+        generics.where_clause = self.parse_opt_where();
         self.expect(&Tk::OpenBrace);
         let mut variants = Vec::new();
         while !self.check(&Tk::CloseBrace) && !self.at_eof() {
@@ -322,7 +437,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&Tk::CloseBrace);
-        EnumDef { ident, variants }
+        EnumDef { ident, generics, variants }
     }
 
     fn parse_variant(&mut self) -> Variant {
@@ -342,9 +457,11 @@ impl<'a> Parser<'a> {
     fn parse_type_alias(&mut self) -> TypeAlias {
         self.eat_keyword(*kw::TYPE);
         let ident = self.parse_ident();
+        let mut generics = self.parse_generics();
+        generics.where_clause = self.parse_opt_where();
         let ty = if self.eat(&Tk::Eq) { Some(self.parse_type()) } else { None };
         self.expect(&Tk::Semi);
-        TypeAlias { ident, ty }
+        TypeAlias { ident, generics, ty }
     }
 
     fn parse_const(&mut self) -> ConstItem {
@@ -444,6 +561,7 @@ impl<'a> Parser<'a> {
     fn parse_fn(&mut self) -> Fn {
         self.eat_keyword(*kw::FN);
         let ident = self.parse_ident();
+        let mut generics = self.parse_generics();
         self.expect(&Tk::OpenParen);
         let mut inputs = Vec::new();
         while !self.check(&Tk::CloseParen) && !self.at_eof() {
@@ -458,13 +576,14 @@ impl<'a> Parser<'a> {
         }
         self.expect(&Tk::CloseParen);
         let output = if self.eat(&Tk::RArrow) { Some(self.parse_type()) } else { None };
+        generics.where_clause = self.parse_opt_where();
         let body = if self.check(&Tk::OpenBrace) {
             Some(self.parse_block())
         } else {
             self.eat(&Tk::Semi);
             None
         };
-        Fn { ident, inputs, output, body }
+        Fn { ident, generics, inputs, output, body }
     }
 
     fn parse_param(&mut self) -> Param {
