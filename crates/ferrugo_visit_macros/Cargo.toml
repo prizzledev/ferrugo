@@ -1,0 +1,19 @@
+[package]
+name = "ferrugo_visit_macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Build-time visitor generator (#[define]) for the ferrugo AST. Not part of the runtime parsing/codegen path."
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn.workspace = true
+quote.workspace = true
+proc-macro2.workspace = true
+
+[lints]
+workspace = true

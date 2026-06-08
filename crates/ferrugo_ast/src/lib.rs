@@ -1,0 +1,450 @@
+//! # ferrugo_ast
+//!
+//! The typed abstract syntax tree for Rust, plus the traversal infrastructure generated
+//! over it.
+//!
+//! All node definitions live in the [`node`] module, which is processed by
+//! [`ferrugo_visit_macros::define`] to generate the [`Visit`]/[`VisitMut`] traits, the
+//! `VisitWith`/`VisitMutWith` entry traits, free recursion functions, and a
+//! [`Spanned`](ferrugo_common::Spanned) impl for every node.
+//!
+//! ## Conventions
+//!
+//! * Every node stores a `pub span: Span`. Span equality is constant
+//!   (position-insensitive), so `#[derive(PartialEq)]` compares nodes structurally.
+//! * Recursive children are `Box`ed; child lists are `Vec`s (this slice; the full AST
+//!   moves hot lists to `SmallVec`).
+//! * Identifiers, keywords, and literal text are [`Atom`](ferrugo_common::Atom)s — the
+//!   AST never stores `String`.
+//! * Operator precedence lives only in [`precedence`] and is shared by the parser and
+//!   codegen.
+//!
+//! This is the P1 (vertical-slice) node set: free functions, blocks, `let` bindings, and
+//! the core expression grammar. Later phases widen it to the complete Rust grammar.
+
+mod precedence;
+pub use precedence::*;
+
+#[ferrugo_visit_macros::define]
+mod node {
+    use ferrugo_common::{Atom, Span};
+
+    // ---- Identifiers and paths -------------------------------------------------------
+
+    /// An identifier such as `foo` or `r#match`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Ident {
+        /// The identifier text (without the `r#` prefix), interned.
+        pub name: Atom,
+        pub span: Span,
+        /// Whether the identifier was written as a raw identifier (`r#name`).
+        pub is_raw: bool,
+    }
+
+    /// A path such as `std::vec::Vec` or `foo`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Path {
+        pub span: Span,
+        pub segments: Vec<PathSegment>,
+    }
+
+    /// One `ident` component of a [`Path`]. (Generic arguments arrive in a later phase.)
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct PathSegment {
+        pub span: Span,
+        pub ident: Ident,
+    }
+
+    // ---- Literals --------------------------------------------------------------------
+
+    /// A literal, storing its raw source symbol losslessly plus an optional suffix.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Lit {
+        pub span: Span,
+        pub kind: LitKind,
+        /// The raw text of the literal (without surrounding quotes for strings), interned.
+        pub symbol: Atom,
+        /// A type suffix like the `i32` in `0i32`, if present.
+        pub suffix: Option<Atom>,
+    }
+
+    /// What flavour of literal a [`Lit`] is.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum LitKind {
+        Int,
+        Float,
+        Str,
+        ByteStr,
+        CStr,
+        Char,
+        Byte,
+        Bool,
+        /// A literal the lexer could not parse.
+        Err,
+    }
+
+    // ---- Operators -------------------------------------------------------------------
+
+    /// A spanned binary operator.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct BinOp {
+        pub node: BinOpKind,
+        pub span: Span,
+    }
+
+    /// A binary operator kind. Precedence and spelling live in [`crate::precedence`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum BinOpKind {
+        Add,
+        Sub,
+        Mul,
+        Div,
+        Rem,
+        And,
+        Or,
+        BitXor,
+        BitAnd,
+        BitOr,
+        Shl,
+        Shr,
+        Eq,
+        Lt,
+        Le,
+        Ne,
+        Ge,
+        Gt,
+    }
+
+    /// A spanned unary operator.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct UnOp {
+        pub node: UnOpKind,
+        pub span: Span,
+    }
+
+    /// A unary operator kind.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum UnOpKind {
+        Deref,
+        Not,
+        Neg,
+    }
+
+    // ---- Types -----------------------------------------------------------------------
+
+    /// A type expression.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Type {
+        pub span: Span,
+        pub kind: TypeKind,
+    }
+
+    /// The kinds of type this slice supports.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum TypeKind {
+        Path(Path),
+        Tuple(Vec<Type>),
+        /// The inferred type `_`.
+        Infer,
+        /// The never type `!`.
+        Never,
+        /// A type the parser could not parse.
+        Err,
+    }
+
+    // ---- Patterns --------------------------------------------------------------------
+
+    /// A pattern.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Pat {
+        pub span: Span,
+        pub kind: PatKind,
+    }
+
+    /// The kinds of pattern this slice supports.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum PatKind {
+        Ident(Ident),
+        /// The wildcard pattern `_`.
+        Wild,
+        /// A pattern the parser could not parse.
+        Err,
+    }
+
+    // ---- Expressions -----------------------------------------------------------------
+
+    /// An expression.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Expr {
+        pub span: Span,
+        pub kind: ExprKind,
+    }
+
+    /// The kinds of expression this slice supports.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum ExprKind {
+        Lit(Lit),
+        Path(Path),
+        Binary(BinOp, Box<Expr>, Box<Expr>),
+        Unary(UnOp, Box<Expr>),
+        Call(Box<Expr>, Vec<Expr>),
+        /// A parenthesised expression `( e )`, preserved so round-tripping is faithful.
+        Paren(Box<Expr>),
+        /// An expression the parser could not parse.
+        Err,
+    }
+
+    // ---- Statements and blocks -------------------------------------------------------
+
+    /// A braced block `{ .. }`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Block {
+        pub span: Span,
+        pub stmts: Vec<Stmt>,
+    }
+
+    /// A statement.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Stmt {
+        pub span: Span,
+        pub kind: StmtKind,
+    }
+
+    /// The kinds of statement.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum StmtKind {
+        /// A `let` binding.
+        Local(Box<Local>),
+        /// An item declared inside a block.
+        Item(Box<Item>),
+        /// An expression without a trailing semicolon (a block's tail value).
+        Expr(Box<Expr>),
+        /// An expression terminated by a semicolon.
+        Semi(Box<Expr>),
+        /// A lone `;`.
+        Empty,
+    }
+
+    /// A `let pat: ty = init;` binding.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Local {
+        pub span: Span,
+        pub pat: Pat,
+        pub ty: Option<Type>,
+        pub init: Option<Box<Expr>>,
+    }
+
+    // ---- Items -----------------------------------------------------------------------
+
+    /// The root of a parsed source file.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Crate {
+        pub span: Span,
+        pub attrs: Vec<Attribute>,
+        pub items: Vec<Item>,
+    }
+
+    /// A top-level or nested item.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Item {
+        pub span: Span,
+        pub attrs: Vec<Attribute>,
+        pub vis: Visibility,
+        pub kind: ItemKind,
+    }
+
+    /// The kinds of item this slice supports.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum ItemKind {
+        Fn(Box<Fn>),
+        /// An item the parser could not parse.
+        Err,
+    }
+
+    /// A free function `fn name(params) -> ret { body }`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Fn {
+        pub ident: Ident,
+        pub inputs: Vec<Param>,
+        pub output: Option<Type>,
+        /// `None` for a function with no body (e.g. a trait method declaration).
+        pub body: Option<Block>,
+    }
+
+    /// One parameter of a function, `pat: ty`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Param {
+        pub span: Span,
+        pub pat: Pat,
+        pub ty: Type,
+    }
+
+    // ---- Attributes and visibility ---------------------------------------------------
+
+    /// An attribute `#[path]` / `#![path]`. (Arguments are captured in a later phase.)
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Attribute {
+        pub span: Span,
+        pub style: AttrStyle,
+        pub path: Path,
+    }
+
+    /// Whether an attribute is outer (`#[..]`) or inner (`#![..]`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum AttrStyle {
+        Outer,
+        Inner,
+    }
+
+    /// An item's visibility.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Visibility {
+        pub span: Span,
+        pub kind: VisibilityKind,
+    }
+
+    /// The kinds of visibility this slice supports.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum VisibilityKind {
+        /// No `pub` — private to the current module.
+        Inherited,
+        /// `pub`.
+        Public,
+    }
+}
+
+pub use node::*;
+
+pub mod visit {
+    //! The traversal traits, namespaced for the `ferrugo_ast::visit::*` import path.
+    //!
+    //! Re-exports of the [`Visit`](crate::Visit)/[`VisitMut`](crate::VisitMut) traits and
+    //! their entry traits. The per-node free `visit_*` functions live at the crate root.
+    pub use crate::node::{Visit, VisitMut, VisitMutWith, VisitWith};
+}
+
+// ---- Ergonomic constructors ----------------------------------------------------------
+
+use ferrugo_common::{Atom, DUMMY_SP, Span};
+
+impl Ident {
+    /// Creates an identifier.
+    #[must_use]
+    pub fn new(name: Atom, span: Span) -> Ident {
+        Ident { name, span, is_raw: false }
+    }
+
+    /// Creates an identifier from a string slice.
+    #[must_use]
+    pub fn from_str(name: &str, span: Span) -> Ident {
+        Ident::new(Atom::new(name), span)
+    }
+}
+
+impl Path {
+    /// A single-segment path from one identifier.
+    #[must_use]
+    pub fn from_ident(ident: Ident) -> Path {
+        Path { span: ident.span, segments: vec![PathSegment { span: ident.span, ident }] }
+    }
+
+    /// If this path is a single identifier, returns it.
+    #[must_use]
+    pub fn as_ident(&self) -> Option<&Ident> {
+        match self.segments.as_slice() {
+            [only] => Some(&only.ident),
+            _ => None,
+        }
+    }
+}
+
+impl Expr {
+    /// Wraps an [`ExprKind`] into a spanned expression.
+    #[must_use]
+    pub fn new(kind: ExprKind, span: Span) -> Expr {
+        Expr { span, kind }
+    }
+}
+
+impl Default for Visibility {
+    fn default() -> Visibility {
+        Visibility { span: DUMMY_SP, kind: VisibilityKind::Inherited }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrugo_common::{Atom, BytePos, Span, Spanned};
+
+    fn sp(lo: u32, hi: u32) -> Span {
+        Span::new(BytePos(lo), BytePos(hi))
+    }
+
+    fn ident(name: &str) -> Ident {
+        Ident::from_str(name, sp(0, 0))
+    }
+
+    fn call(callee: &str, args: Vec<Expr>) -> Expr {
+        let path = Expr::new(ExprKind::Path(Path::from_ident(ident(callee))), sp(0, 0));
+        Expr::new(ExprKind::Call(Box::new(path), args), sp(0, 0))
+    }
+
+    /// `add(1) + add(2)` as an AST, exercising nested traversal.
+    fn sample() -> Expr {
+        let lit = |s: &str| Expr::new(ExprKind::Lit(Lit { span: sp(0, 0), kind: LitKind::Int, symbol: Atom::new(s), suffix: None }), sp(0, 0));
+        let lhs = call("add", vec![lit("1")]);
+        let rhs = call("add", vec![lit("2")]);
+        Expr::new(ExprKind::Binary(BinOp { node: BinOpKind::Add, span: sp(0, 0) }, Box::new(lhs), Box::new(rhs)), sp(0, 0))
+    }
+
+    #[test]
+    fn spanned_impl_is_generated() {
+        assert!(ident("x").span().exact_eq(sp(0, 0)));
+        let p = Path::from_ident(ident("y"));
+        // Path also gets a generated Spanned impl.
+        let _: Span = p.span();
+    }
+
+    #[test]
+    fn visit_counts_every_ident() {
+        struct Counter {
+            idents: usize,
+        }
+        impl Visit for Counter {
+            fn visit_ident(&mut self, _n: &Ident) {
+                self.idents += 1;
+            }
+        }
+        let mut c = Counter { idents: 0 };
+        sample().visit_with(&mut c);
+        // Two `add` calls => two path idents.
+        assert_eq!(c.idents, 2);
+    }
+
+    #[test]
+    fn visit_mut_renames_idents() {
+        struct Rename;
+        impl VisitMut for Rename {
+            fn visit_mut_ident(&mut self, n: &mut Ident) {
+                if n.name == "add" {
+                    n.name = Atom::new("sum");
+                }
+            }
+        }
+        let mut expr = sample();
+        expr.visit_mut_with(&mut Rename);
+
+        struct Collect {
+            names: Vec<String>,
+        }
+        impl Visit for Collect {
+            fn visit_ident(&mut self, n: &Ident) {
+                self.names.push(n.name.as_str().to_owned());
+            }
+        }
+        let mut collect = Collect { names: Vec::new() };
+        expr.visit_with(&mut collect);
+        assert_eq!(collect.names, vec!["sum".to_owned(), "sum".to_owned()]);
+    }
+}

@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/ferrugo_common"]
+members = [
+    "crates/ferrugo_common",
+    "crates/ferrugo_visit_macros",
+    "crates/ferrugo_ast",
+    "crates/ferrugo_visit",
+]
 
 [workspace.package]
 edition = "2024"
@@ -14,6 +19,16 @@ description = "A from-scratch, swc-style toolchain for parsing, transforming, an
 [workspace.dependencies]
 # Internal crates (added to this table as each crate is created).
 ferrugo_common = { version = "0.1.0", path = "crates/ferrugo_common" }
+ferrugo_visit_macros = { version = "0.1.0", path = "crates/ferrugo_visit_macros" }
+ferrugo_ast = { version = "0.1.0", path = "crates/ferrugo_ast" }
+ferrugo_visit = { version = "0.1.0", path = "crates/ferrugo_visit" }
+
+# Build-time-only dependencies for the visitor-generator proc-macro. Per the
+# from-scratch ruling these are allowed in ferrugo_visit_macros (which parses
+# ferrugo's OWN node definitions, never user source) but never on the runtime path.
+syn = { version = "2", features = ["full", "extra-traits"] }
+quote = "1"
+proc-macro2 = "1"
 
 # External runtime dependencies — stable, lightweight, and justified.
 rustc-hash = "2"

@@ -1,0 +1,15 @@
+[package]
+name = "ferrugo_ast"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The typed AST for Rust 2021/2024, with generated visitors and precedence tables, for the ferrugo toolchain."
+
+[dependencies]
+ferrugo_common.workspace = true
+ferrugo_visit_macros.workspace = true
+
+[lints]
+workspace = true

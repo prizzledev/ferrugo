@@ -1,0 +1,17 @@
+[package]
+name = "ferrugo_visit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "AST traversal traits (Visit/VisitMut/Fold) and pass composition for the ferrugo toolchain."
+
+[dependencies]
+ferrugo_ast.workspace = true
+
+[dev-dependencies]
+ferrugo_common.workspace = true
+
+[lints]
+workspace = true
