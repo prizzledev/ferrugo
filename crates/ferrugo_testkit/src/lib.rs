@@ -204,6 +204,23 @@ mod tests {
     }
 
     #[test]
+    fn match_expressions_round_trip() {
+        assert_structural_idempotent("fn f(x: i32) -> i32 { match x { 0 => 1, 1 => 2, _ => 0 } }");
+        assert_structural_idempotent("fn f(o: Opt) -> i32 { match o { Some(x) => x, None => 0 } }");
+        assert_structural_idempotent("fn f(p: Point) -> i32 { match p { Point { x, y } => x, Point { x, .. } => x } }");
+        assert_structural_idempotent("fn f(t: T) { match t { (a, b) => g(a), _ => h() } }");
+        assert_structural_idempotent("fn f(n: i32) -> i32 { match n { 1 | 2 | 3 => 1, _ => 0 } }");
+        assert_structural_idempotent("fn f(n: i32) -> i32 { match n { x if x > 0 => 1, _ => 0 } }");
+        assert_structural_idempotent("fn f(e: E) { match e { E::A => {} E::B(x) => g(x), } }");
+    }
+
+    #[test]
+    fn for_loops_round_trip() {
+        assert_structural_idempotent("fn f(items: V) { for item in items { use_it(item); } }");
+        assert_structural_idempotent("fn f(m: M) { for (k, v) in m { g(k, v); } }");
+    }
+
+    #[test]
     fn impl_blocks_and_methods_round_trip() {
         assert_structural_idempotent("impl Point { fn new() -> Point { make() } }");
         assert_structural_idempotent("impl Point { fn x(&self) -> i32 { self.x } fn set(&mut self, v: i32) {} }");

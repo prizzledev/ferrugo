@@ -6,11 +6,12 @@
 //! so a single parse surfaces multiple errors. Every loop guarantees forward progress.
 
 use ferrugo_ast::{
-    AttrStyle, Attribute, BinOp, BinOpKind, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn,
-    GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Generics, Ident, ImplItem, Item,
-    ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment, SelfParam,
-    StaticItem, Stmt, StmtKind, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UnOpKind, UseTree,
-    UseTreeKind, Variant, VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate,
+    Arm, AttrStyle, Attribute, BinOp, BinOpKind, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef,
+    FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Generics, Ident,
+    ImplItem, Item, ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment,
+    SelfParam, StaticItem, Stmt, StmtKind, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UnOpKind,
+    UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause,
+    WherePredicate,
 };
 use ferrugo_common::{Atom, BytePos, Diagnostic, DiagnosticSink, Edition, ErrorCode, Span, kw};
 use ferrugo_lexer::{Lit as LexLit, LitKind as LexLitKind, Token, TokenKind as Tk};
@@ -798,18 +799,168 @@ impl<'a> Parser<'a> {
 
     fn parse_pat(&mut self) -> Pat {
         let lo = self.lo();
-        let kind = match self.cur().kind {
+        self.eat(&Tk::Or); // optional leading `|`
+        let first = self.parse_pat_no_or();
+        if !self.check(&Tk::Or) {
+            return first;
+        }
+        let mut pats = vec![first];
+        while self.eat(&Tk::Or) {
+            pats.push(self.parse_pat_no_or());
+        }
+        Pat { span: self.span_from(lo), kind: PatKind::Or(pats) }
+    }
+
+    fn parse_pat_no_or(&mut self) -> Pat {
+        let lo = self.lo();
+        let kind = match self.cur().kind.clone() {
             Tk::Ident(a) if a == *kw::UNDERSCORE => {
                 self.bump();
                 PatKind::Wild
             }
-            Tk::Ident(_) | Tk::RawIdent(_) => PatKind::Ident(self.parse_ident()),
+            Tk::DotDot => {
+                self.bump();
+                PatKind::Rest
+            }
+            Tk::And | Tk::AndAnd => self.parse_ref_pat(),
+            Tk::OpenParen => self.parse_tuple_pat(),
+            Tk::Literal(_) | Tk::Minus => PatKind::Lit(Box::new(self.parse_pat_lit())),
+            Tk::Ident(a) if a == *kw::TRUE || a == *kw::FALSE => {
+                self.bump();
+                let span = self.span_from(lo);
+                PatKind::Lit(Box::new(Expr::new(
+                    ExprKind::Lit(Lit { span, kind: LitKind::Bool, symbol: a, suffix: None }),
+                    span,
+                )))
+            }
+            Tk::Ident(_) | Tk::RawIdent(_) => self.parse_path_pat(),
             _ => {
                 self.err_expected("a pattern");
                 PatKind::Err
             }
         };
         Pat { span: self.span_from(lo), kind }
+    }
+
+    fn parse_pat_lit(&mut self) -> Expr {
+        let lo = self.lo();
+        let neg = self.eat(&Tk::Minus);
+        if let Tk::Literal(lit) = self.cur().kind.clone() {
+            self.bump();
+            let span = self.span_from(lo);
+            let expr = Expr::new(ExprKind::Lit(map_lit(&lit, span)), span);
+            if neg {
+                Expr::new(ExprKind::Unary(UnOp { node: UnOpKind::Neg, span }, Box::new(expr)), span)
+            } else {
+                expr
+            }
+        } else {
+            self.err_expected("a literal");
+            Expr::new(ExprKind::Err, self.span_from(lo))
+        }
+    }
+
+    fn parse_ref_pat(&mut self) -> PatKind {
+        let doubled = self.check(&Tk::AndAnd);
+        self.bump();
+        let is_mut = self.eat_keyword(*kw::MUT);
+        let inner = self.parse_pat_no_or();
+        if doubled {
+            let inner_ref = Pat { span: inner.span, kind: PatKind::Ref(is_mut, Box::new(inner)) };
+            PatKind::Ref(false, Box::new(inner_ref))
+        } else {
+            PatKind::Ref(is_mut, Box::new(inner))
+        }
+    }
+
+    fn parse_tuple_pat(&mut self) -> PatKind {
+        self.bump(); // `(`
+        let mut elems = Vec::new();
+        let mut trailing = false;
+        while !self.check(&Tk::CloseParen) && !self.at_eof() {
+            let before = self.pos;
+            elems.push(self.parse_pat());
+            if self.pos == before {
+                self.bump();
+            }
+            if self.eat(&Tk::Comma) {
+                trailing = true;
+            } else {
+                trailing = false;
+                break;
+            }
+        }
+        self.expect(&Tk::CloseParen);
+        if elems.len() == 1 && !trailing {
+            elems.pop().map_or(PatKind::Err, |p| p.kind)
+        } else {
+            PatKind::Tuple(elems)
+        }
+    }
+
+    fn parse_path_pat(&mut self) -> PatKind {
+        let path = self.parse_path(PathStyle::Expr);
+        if self.check(&Tk::OpenParen) {
+            PatKind::TupleStruct(path, self.parse_pat_paren_seq())
+        } else if self.check(&Tk::OpenBrace) {
+            let (fields, rest) = self.parse_pat_struct_fields();
+            PatKind::Struct(path, fields, rest)
+        } else if path.segments.len() == 1 && path.segments.first().is_some_and(|s| s.args.is_none()) {
+            // A bare single-segment path is a binding (resolution decides later).
+            match path.segments.into_iter().next() {
+                Some(seg) => PatKind::Ident(seg.ident),
+                None => PatKind::Err,
+            }
+        } else {
+            PatKind::Path(path)
+        }
+    }
+
+    fn parse_pat_paren_seq(&mut self) -> Vec<Pat> {
+        self.expect(&Tk::OpenParen);
+        let mut pats = Vec::new();
+        while !self.check(&Tk::CloseParen) && !self.at_eof() {
+            let before = self.pos;
+            pats.push(self.parse_pat());
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseParen);
+        pats
+    }
+
+    fn parse_pat_struct_fields(&mut self) -> (Vec<FieldPat>, bool) {
+        self.expect(&Tk::OpenBrace);
+        let mut fields = Vec::new();
+        let mut rest = false;
+        while !self.check(&Tk::CloseBrace) && !self.at_eof() {
+            if self.check(&Tk::DotDot) {
+                self.bump();
+                rest = true;
+                break;
+            }
+            let before = self.pos;
+            let field_lo = self.lo();
+            let ident = self.parse_ident();
+            let (pat, shorthand) = if self.eat(&Tk::Colon) {
+                (Box::new(self.parse_pat()), false)
+            } else {
+                (Box::new(Pat { span: ident.span, kind: PatKind::Ident(ident.clone()) }), true)
+            };
+            fields.push(FieldPat { span: self.span_from(field_lo), ident, pat, shorthand });
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseBrace);
+        (fields, rest)
     }
 
     // ---- types -----------------------------------------------------------------------
@@ -1170,6 +1321,8 @@ impl<'a> Parser<'a> {
                 let block = self.parse_block();
                 Expr::new(ExprKind::While(Box::new(cond), Box::new(block)), self.span_from(lo))
             }
+            Tk::Ident(a) if a == *kw::FOR => self.parse_for(),
+            Tk::Ident(a) if a == *kw::MATCH => self.parse_match(),
             Tk::Ident(a) if a == *kw::RETURN => {
                 self.bump();
                 let value = self.parse_optional_expr_value();
@@ -1247,6 +1400,46 @@ impl<'a> Parser<'a> {
             || self.at_keyword(*kw::IF)
             || self.at_keyword(*kw::LOOP)
             || self.at_keyword(*kw::WHILE)
+            || self.at_keyword(*kw::FOR)
+            || self.at_keyword(*kw::MATCH)
+    }
+
+    fn parse_for(&mut self) -> Expr {
+        let lo = self.lo();
+        self.eat_keyword(*kw::FOR);
+        let pat = self.parse_pat();
+        self.eat_keyword(*kw::IN);
+        let iter = self.parse_expr();
+        let body = self.parse_block();
+        Expr::new(ExprKind::ForLoop(Box::new(pat), Box::new(iter), Box::new(body)), self.span_from(lo))
+    }
+
+    fn parse_match(&mut self) -> Expr {
+        let lo = self.lo();
+        self.eat_keyword(*kw::MATCH);
+        let scrutinee = self.parse_expr();
+        self.expect(&Tk::OpenBrace);
+        let mut arms = Vec::new();
+        while !self.check(&Tk::CloseBrace) && !self.at_eof() {
+            let before = self.pos;
+            arms.push(self.parse_arm());
+            if self.pos == before {
+                self.bump();
+            }
+        }
+        self.expect(&Tk::CloseBrace);
+        Expr::new(ExprKind::Match(Box::new(scrutinee), arms), self.span_from(lo))
+    }
+
+    fn parse_arm(&mut self) -> Arm {
+        let lo = self.lo();
+        let pat = self.parse_pat();
+        let guard = if self.eat_keyword(*kw::IF) { Some(Box::new(self.parse_expr())) } else { None };
+        self.expect(&Tk::FatArrow);
+        // A block-like arm body is parsed without the binary loop, like a statement.
+        let body = if self.at_block_like_expr() { self.parse_prefix() } else { self.parse_expr() };
+        self.eat(&Tk::Comma); // optional arm separator
+        Arm { span: self.span_from(lo), pat, guard, body: Box::new(body) }
     }
 
     fn peek_binop(&self) -> Option<BinOpKind> {

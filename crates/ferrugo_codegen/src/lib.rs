@@ -15,11 +15,11 @@
 //! comment reattachment, and source maps arrive in the codegen-completeness phase.
 
 use ferrugo_ast::{
-    AttrStyle, Attribute, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn, GenericArg,
-    GenericArgs, GenericBound, GenericParam, GenericParamKind, Ident, ImplItem, Item, ItemKind, Lifetime, Lit,
-    LitKind, Local, ModItem, Param, Pat, PatKind, Path, SelfParam, StaticItem, Stmt, StmtKind, StructDef,
-    TraitItem, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant, VariantData, Visibility,
-    VisibilityKind, WhereBounded, WhereClause, WherePredicate, expr_precedence,
+    Arm, AttrStyle, Attribute, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, FieldPat, Fn,
+    GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Ident, ImplItem, Item, ItemKind,
+    Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, SelfParam, StaticItem, Stmt, StmtKind,
+    StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant, VariantData,
+    Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate, expr_precedence,
 };
 use ferrugo_ast::{PREC_PREFIX, PREC_UNAMBIGUOUS};
 
@@ -558,10 +558,110 @@ fn emit_local(local: &Local, p: &mut Printer) {
     p.word(";");
 }
 
+fn emit_match(scrutinee: &Expr, arms: &[Arm], p: &mut Printer) {
+    p.word("match ");
+    emit_expr(scrutinee, p);
+    if arms.is_empty() {
+        p.word(" {}");
+        return;
+    }
+    p.word(" {");
+    p.indent += 1;
+    for arm in arms {
+        p.newline();
+        emit_arm(arm, p);
+    }
+    p.indent -= 1;
+    p.newline();
+    p.word("}");
+}
+
+fn emit_arm(arm: &Arm, p: &mut Printer) {
+    emit_pat(&arm.pat, p);
+    if let Some(guard) = &arm.guard {
+        p.word(" if ");
+        emit_expr(guard, p);
+    }
+    p.word(" => ");
+    emit_expr(&arm.body, p);
+    p.word(",");
+}
+
 fn emit_pat(pat: &Pat, p: &mut Printer) {
     match &pat.kind {
         PatKind::Ident(ident) => emit_ident(ident, p),
         PatKind::Wild | PatKind::Err => p.word("_"),
+        PatKind::Rest => p.word(".."),
+        PatKind::Lit(expr) => emit_expr(expr, p),
+        PatKind::Path(path) => emit_path(path, p),
+        PatKind::TupleStruct(path, elems) => {
+            emit_path(path, p);
+            emit_pat_seq("(", elems, ")", p);
+        }
+        PatKind::Struct(path, fields, rest) => {
+            emit_path(path, p);
+            p.word(" {");
+            for (i, field) in fields.iter().enumerate() {
+                if i > 0 {
+                    p.word(",");
+                }
+                p.word(" ");
+                emit_field_pat(field, p);
+            }
+            if *rest {
+                if !fields.is_empty() {
+                    p.word(",");
+                }
+                p.word(" ..");
+            }
+            p.word(" }");
+        }
+        PatKind::Tuple(elems) => {
+            p.word("(");
+            for (i, elem) in elems.iter().enumerate() {
+                if i > 0 {
+                    p.word(", ");
+                }
+                emit_pat(elem, p);
+            }
+            if elems.len() == 1 {
+                p.word(",");
+            }
+            p.word(")");
+        }
+        PatKind::Ref(is_mut, inner) => {
+            p.word(if *is_mut { "&mut " } else { "&" });
+            emit_pat(inner, p);
+        }
+        PatKind::Or(pats) => {
+            for (i, sub) in pats.iter().enumerate() {
+                if i > 0 {
+                    p.word(" | ");
+                }
+                emit_pat(sub, p);
+            }
+        }
+    }
+}
+
+fn emit_pat_seq(open: &str, pats: &[Pat], close: &str, p: &mut Printer) {
+    p.word(open);
+    for (i, pat) in pats.iter().enumerate() {
+        if i > 0 {
+            p.word(", ");
+        }
+        emit_pat(pat, p);
+    }
+    p.word(close);
+}
+
+fn emit_field_pat(field: &FieldPat, p: &mut Printer) {
+    if field.shorthand {
+        emit_ident(&field.ident, p);
+    } else {
+        emit_ident(&field.ident, p);
+        p.word(": ");
+        emit_pat(&field.pat, p);
     }
 }
 
@@ -724,6 +824,15 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
             p.word(" ");
             emit_block(block, p);
         }
+        ExprKind::ForLoop(pat, iter, block) => {
+            p.word("for ");
+            emit_pat(pat, p);
+            p.word(" in ");
+            emit_expr(iter, p);
+            p.word(" ");
+            emit_block(block, p);
+        }
+        ExprKind::Match(scrutinee, arms) => emit_match(scrutinee, arms, p),
         ExprKind::Return(value) => emit_keyword_value("return", value.as_deref(), p),
         ExprKind::Break(value) => emit_keyword_value("break", value.as_deref(), p),
         ExprKind::Continue => p.word("continue"),

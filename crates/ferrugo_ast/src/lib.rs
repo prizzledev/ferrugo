@@ -195,14 +195,40 @@ mod node {
         pub kind: PatKind,
     }
 
-    /// The kinds of pattern this slice supports.
+    /// The kinds of pattern.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub enum PatKind {
+        /// A binding such as `x` (a single-segment path is treated as a binding).
         Ident(Ident),
         /// The wildcard pattern `_`.
         Wild,
+        /// The rest pattern `..`.
+        Rest,
+        /// A literal pattern such as `1`, `"s"`, `true`, or `-3`.
+        Lit(Box<Expr>),
+        /// A path pattern such as `Enum::Variant` or a `const`.
+        Path(Path),
+        /// A tuple-struct / enum-variant pattern such as `Some(x)` or `Point(a, b)`.
+        TupleStruct(Path, Vec<Pat>),
+        /// A struct pattern such as `Point { x, y }` (the `bool` is `true` if it ends `..`).
+        Struct(Path, Vec<FieldPat>, bool),
+        /// A tuple pattern `(a, b)`.
+        Tuple(Vec<Pat>),
+        /// A reference pattern `&pat` / `&mut pat`.
+        Ref(bool, Box<Pat>),
+        /// An or-pattern `a | b | c`.
+        Or(Vec<Pat>),
         /// A pattern the parser could not parse.
         Err,
+    }
+
+    /// One field of a struct pattern: `x` (shorthand) or `x: subpattern`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct FieldPat {
+        pub span: Span,
+        pub ident: Ident,
+        pub pat: Box<Pat>,
+        pub shorthand: bool,
     }
 
     // ---- Expressions -----------------------------------------------------------------
@@ -240,6 +266,10 @@ mod node {
         Loop(Box<Block>),
         /// `while cond { .. }`.
         While(Box<Expr>, Box<Block>),
+        /// `for pat in iter { .. }`.
+        ForLoop(Box<Pat>, Box<Expr>, Box<Block>),
+        /// `match scrutinee { arms }`.
+        Match(Box<Expr>, Vec<Arm>),
         /// `return` with an optional value.
         Return(Option<Box<Expr>>),
         /// `break` with an optional value.
@@ -250,6 +280,15 @@ mod node {
         Paren(Box<Expr>),
         /// An expression the parser could not parse.
         Err,
+    }
+
+    /// One arm of a `match`: `pat if guard => body`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Arm {
+        pub span: Span,
+        pub pat: Pat,
+        pub guard: Option<Box<Expr>>,
+        pub body: Box<Expr>,
     }
 
     // ---- Statements and blocks -------------------------------------------------------
