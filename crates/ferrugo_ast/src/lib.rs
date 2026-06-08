@@ -180,14 +180,38 @@ mod node {
         pub kind: ExprKind,
     }
 
-    /// The kinds of expression this slice supports.
+    /// The kinds of expression.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub enum ExprKind {
         Lit(Lit),
         Path(Path),
         Binary(BinOp, Box<Expr>, Box<Expr>),
         Unary(UnOp, Box<Expr>),
+        /// `&expr` or `&mut expr` (the `bool` is `true` for `mut`).
+        Ref(bool, Box<Expr>),
+        /// A function call `callee(args)`.
         Call(Box<Expr>, Vec<Expr>),
+        /// A method call `receiver.method(args)`.
+        MethodCall(Box<Expr>, Ident, Vec<Expr>),
+        /// A field access `receiver.field` (the member is an identifier, or a digit string
+        /// for tuple fields like `.0`).
+        Field(Box<Expr>, Ident),
+        /// An index expression `receiver[index]`.
+        Index(Box<Expr>, Box<Expr>),
+        /// `if cond { .. }` with an optional `else` branch (a block or another `if`).
+        If(Box<Expr>, Box<Block>, Option<Box<Expr>>),
+        /// A block expression `{ .. }`.
+        Block(Box<Block>),
+        /// `loop { .. }`.
+        Loop(Box<Block>),
+        /// `while cond { .. }`.
+        While(Box<Expr>, Box<Block>),
+        /// `return` with an optional value.
+        Return(Option<Box<Expr>>),
+        /// `break` with an optional value.
+        Break(Option<Box<Expr>>),
+        /// `continue`.
+        Continue,
         /// A parenthesised expression `( e )`, preserved so round-tripping is faithful.
         Paren(Box<Expr>),
         /// An expression the parser could not parse.

@@ -289,23 +289,88 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
             emit_operand(rhs, prec, true, p);
         }
         ExprKind::Unary(op, operand) => emit_unary(op, operand, p),
+        ExprKind::Ref(is_mut, operand) => {
+            p.word(if *is_mut { "&mut " } else { "&" });
+            if expr_precedence(operand) < PREC_PREFIX {
+                p.word("(");
+                emit_expr(operand, p);
+                p.word(")");
+            } else {
+                emit_expr(operand, p);
+            }
+        }
         ExprKind::Call(callee, args) => {
             emit_callee(callee, p);
-            p.word("(");
-            for (i, arg) in args.iter().enumerate() {
-                if i > 0 {
-                    p.word(", ");
-                }
-                emit_expr(arg, p);
-            }
-            p.word(")");
+            emit_args(args, p);
         }
+        ExprKind::MethodCall(receiver, method, args) => {
+            emit_callee(receiver, p);
+            p.word(".");
+            emit_ident(method, p);
+            emit_args(args, p);
+        }
+        ExprKind::Field(receiver, member) => {
+            emit_callee(receiver, p);
+            p.word(".");
+            emit_ident(member, p);
+        }
+        ExprKind::Index(receiver, index) => {
+            emit_callee(receiver, p);
+            p.word("[");
+            emit_expr(index, p);
+            p.word("]");
+        }
+        ExprKind::If(cond, then, els) => emit_if(cond, then, els.as_deref(), p),
+        ExprKind::Block(block) => emit_block(block, p),
+        ExprKind::Loop(block) => {
+            p.word("loop ");
+            emit_block(block, p);
+        }
+        ExprKind::While(cond, block) => {
+            p.word("while ");
+            emit_expr(cond, p);
+            p.word(" ");
+            emit_block(block, p);
+        }
+        ExprKind::Return(value) => emit_keyword_value("return", value.as_deref(), p),
+        ExprKind::Break(value) => emit_keyword_value("break", value.as_deref(), p),
+        ExprKind::Continue => p.word("continue"),
         ExprKind::Paren(inner) => {
             p.word("(");
             emit_expr(inner, p);
             p.word(")");
         }
         ExprKind::Err => p.word("/* error */"),
+    }
+}
+
+fn emit_args(args: &[Expr], p: &mut Printer) {
+    p.word("(");
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 {
+            p.word(", ");
+        }
+        emit_expr(arg, p);
+    }
+    p.word(")");
+}
+
+fn emit_if(cond: &Expr, then: &Block, els: Option<&Expr>, p: &mut Printer) {
+    p.word("if ");
+    emit_expr(cond, p);
+    p.word(" ");
+    emit_block(then, p);
+    if let Some(else_expr) = els {
+        p.word(" else ");
+        emit_expr(else_expr, p);
+    }
+}
+
+fn emit_keyword_value(keyword: &str, value: Option<&Expr>, p: &mut Printer) {
+    p.word(keyword);
+    if let Some(expr) = value {
+        p.word(" ");
+        emit_expr(expr, p);
     }
 }
 

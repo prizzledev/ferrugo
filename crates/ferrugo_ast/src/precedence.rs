@@ -95,7 +95,7 @@ impl UnOpKind {
 pub fn expr_precedence(expr: &Expr) -> u8 {
     match &expr.kind {
         ExprKind::Binary(op, _, _) => op.node.precedence(),
-        ExprKind::Unary(_, _) => PREC_PREFIX,
+        ExprKind::Unary(_, _) | ExprKind::Ref(_, _) => PREC_PREFIX,
         _ => PREC_UNAMBIGUOUS,
     }
 }

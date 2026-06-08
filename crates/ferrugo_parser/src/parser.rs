@@ -281,6 +281,19 @@ impl<'a> Parser<'a> {
             return Stmt { span: self.span_from(lo), kind: StmtKind::Item(Box::new(item)) };
         }
 
+        // A statement that begins with a block-like expression (`if`, `{`, `loop`,
+        // `while`) is that expression — a following binary operator starts a NEW
+        // statement, so we parse without the binary (Pratt) loop.
+        if self.at_block_like_expr() {
+            let expr = self.parse_prefix();
+            let kind = if self.eat(&Tk::Semi) {
+                StmtKind::Semi(Box::new(expr))
+            } else {
+                StmtKind::Expr(Box::new(expr))
+            };
+            return Stmt { span: self.span_from(lo), kind };
+        }
+
         let expr = self.parse_expr();
         let kind = if self.eat(&Tk::Semi) {
             StmtKind::Semi(Box::new(expr))
@@ -437,6 +450,21 @@ impl<'a> Parser<'a> {
 
     fn parse_prefix(&mut self) -> Expr {
         let lo = self.lo();
+
+        // Reference expressions: `&e`, `&mut e`, and `&&e` (a doubled reference).
+        if self.check(&Tk::And) || self.check(&Tk::AndAnd) {
+            let doubled = self.check(&Tk::AndAnd);
+            self.bump();
+            let is_mut = self.eat_keyword(*kw::MUT);
+            let operand = self.parse_prefix();
+            let inner = Expr::new(ExprKind::Ref(is_mut, Box::new(operand)), self.span_from(lo));
+            return if doubled {
+                Expr::new(ExprKind::Ref(false, Box::new(inner)), self.span_from(lo))
+            } else {
+                inner
+            };
+        }
+
         let unop = match self.cur().kind {
             Tk::Minus => Some(UnOpKind::Neg),
             Tk::Not => Some(UnOpKind::Not),
@@ -460,14 +488,42 @@ impl<'a> Parser<'a> {
         let lo = self.lo();
         let mut expr = self.parse_primary();
         loop {
-            if self.check(&Tk::OpenParen) {
-                let args = self.parse_call_args();
-                expr = Expr::new(ExprKind::Call(Box::new(expr), args), self.span_from(lo));
-            } else {
-                break;
+            match self.cur().kind {
+                Tk::OpenParen => {
+                    let args = self.parse_call_args();
+                    expr = Expr::new(ExprKind::Call(Box::new(expr), args), self.span_from(lo));
+                }
+                Tk::Dot => {
+                    self.bump();
+                    let member = self.parse_member();
+                    if self.check(&Tk::OpenParen) {
+                        let args = self.parse_call_args();
+                        expr = Expr::new(ExprKind::MethodCall(Box::new(expr), member, args), self.span_from(lo));
+                    } else {
+                        expr = Expr::new(ExprKind::Field(Box::new(expr), member), self.span_from(lo));
+                    }
+                }
+                Tk::OpenBracket => {
+                    self.bump();
+                    let index = self.parse_expr();
+                    self.expect(&Tk::CloseBracket);
+                    expr = Expr::new(ExprKind::Index(Box::new(expr), Box::new(index)), self.span_from(lo));
+                }
+                _ => break,
             }
         }
         expr
+    }
+
+    /// Parses the member after a `.`: an identifier (`foo.bar`) or a tuple index (`foo.0`,
+    /// stored as an identifier whose name is the digit string).
+    fn parse_member(&mut self) -> Ident {
+        let lo = self.lo();
+        if let Tk::Literal(lit) = self.cur().kind.clone() {
+            self.bump();
+            return Ident { name: lit.symbol, span: self.span_from(lo), is_raw: false };
+        }
+        self.parse_ident()
     }
 
     fn parse_call_args(&mut self) -> Vec<Expr> {
@@ -498,14 +554,41 @@ impl<'a> Parser<'a> {
             Tk::Ident(a) if a == *kw::TRUE || a == *kw::FALSE => {
                 self.bump();
                 let span = self.span_from(lo);
-                Expr::new(
-                    ExprKind::Lit(Lit { span, kind: LitKind::Bool, symbol: a, suffix: None }),
-                    span,
-                )
+                Expr::new(ExprKind::Lit(Lit { span, kind: LitKind::Bool, symbol: a, suffix: None }), span)
+            }
+            Tk::Ident(a) if a == *kw::IF => self.parse_if(),
+            Tk::Ident(a) if a == *kw::LOOP => {
+                self.bump();
+                let block = self.parse_block();
+                Expr::new(ExprKind::Loop(Box::new(block)), self.span_from(lo))
+            }
+            Tk::Ident(a) if a == *kw::WHILE => {
+                self.bump();
+                let cond = self.parse_expr();
+                let block = self.parse_block();
+                Expr::new(ExprKind::While(Box::new(cond), Box::new(block)), self.span_from(lo))
+            }
+            Tk::Ident(a) if a == *kw::RETURN => {
+                self.bump();
+                let value = self.parse_optional_expr_value();
+                Expr::new(ExprKind::Return(value), self.span_from(lo))
+            }
+            Tk::Ident(a) if a == *kw::BREAK => {
+                self.bump();
+                let value = self.parse_optional_expr_value();
+                Expr::new(ExprKind::Break(value), self.span_from(lo))
+            }
+            Tk::Ident(a) if a == *kw::CONTINUE => {
+                self.bump();
+                Expr::new(ExprKind::Continue, self.span_from(lo))
             }
             Tk::Ident(_) | Tk::RawIdent(_) => {
                 let path = self.parse_path();
                 Expr::new(ExprKind::Path(path), self.span_from(lo))
+            }
+            Tk::OpenBrace => {
+                let block = self.parse_block();
+                Expr::new(ExprKind::Block(Box::new(block)), self.span_from(lo))
             }
             Tk::OpenParen => {
                 self.bump();
@@ -523,6 +606,45 @@ impl<'a> Parser<'a> {
                 Expr::new(ExprKind::Err, self.span_from(lo))
             }
         }
+    }
+
+    fn parse_if(&mut self) -> Expr {
+        let lo = self.lo();
+        self.eat_keyword(*kw::IF);
+        let cond = self.parse_expr();
+        let then = self.parse_block();
+        let els = if self.eat_keyword(*kw::ELSE) {
+            if self.at_keyword(*kw::IF) {
+                Some(Box::new(self.parse_if()))
+            } else {
+                let else_lo = self.lo();
+                let block = self.parse_block();
+                Some(Box::new(Expr::new(ExprKind::Block(Box::new(block)), self.span_from(else_lo))))
+            }
+        } else {
+            None
+        };
+        Expr::new(ExprKind::If(Box::new(cond), Box::new(then), els), self.span_from(lo))
+    }
+
+    /// Parses the optional value of a `return`/`break`: an expression unless the next token
+    /// closes the surrounding construct.
+    fn parse_optional_expr_value(&mut self) -> Option<Box<Expr>> {
+        if self.starts_expr() { Some(Box::new(self.parse_expr())) } else { None }
+    }
+
+    fn starts_expr(&self) -> bool {
+        !matches!(
+            self.cur().kind,
+            Tk::Semi | Tk::CloseBrace | Tk::CloseParen | Tk::CloseBracket | Tk::Comma | Tk::Eof
+        )
+    }
+
+    fn at_block_like_expr(&self) -> bool {
+        self.check(&Tk::OpenBrace)
+            || self.at_keyword(*kw::IF)
+            || self.at_keyword(*kw::LOOP)
+            || self.at_keyword(*kw::WHILE)
     }
 
     fn peek_binop(&self) -> Option<BinOpKind> {

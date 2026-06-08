@@ -98,4 +98,33 @@ mod tests {
         let n = assert_no_panic("fn ( { ) } broken +++");
         assert!(n > 0, "malformed input should report diagnostics");
     }
+
+    #[test]
+    fn control_flow_and_postfix_round_trip() {
+        assert_structural_idempotent("fn f(v: i32) -> i32 { if v > 0 { v } else { -v } }");
+        assert_structural_idempotent("fn f() { while cond() { step(); } }");
+        assert_structural_idempotent("fn f() { loop { break; } }");
+        assert_structural_idempotent("fn f(x: i32) -> i32 { return x + 1; }");
+    }
+
+    #[test]
+    fn references_and_method_chains_round_trip() {
+        assert_structural_idempotent("fn f() { let y = &mut x; }");
+        assert_structural_idempotent("fn f() { a.b.c(); }");
+        assert_structural_idempotent("fn f() { obj.method(1, 2).other(); }");
+        assert_structural_idempotent("fn f() { arr[i].field; }");
+        assert_structural_idempotent("fn f() { tup.0; }");
+    }
+
+    #[test]
+    fn else_if_chains_round_trip() {
+        assert_structural_idempotent("fn f(n: i32) -> i32 { if n > 0 { 1 } else if n < 0 { 2 } else { 3 } }");
+    }
+
+    #[test]
+    fn block_like_statement_does_not_absorb_following_expression() {
+        // `if c { a } else { b }` is a statement; `-x` below is a separate statement, not
+        // `(if ...) - x`. If the parser got this wrong, the round trip would change shape.
+        assert_structural_idempotent("fn f(c: i32, x: i32) { if c > 0 { g(); } else { h(); } -x; }");
+    }
 }
