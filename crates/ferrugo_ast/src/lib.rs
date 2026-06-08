@@ -277,10 +277,17 @@ mod node {
         pub kind: ItemKind,
     }
 
-    /// The kinds of item this slice supports.
+    /// The kinds of item.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub enum ItemKind {
         Fn(Box<Fn>),
+        Struct(Box<StructDef>),
+        Enum(Box<EnumDef>),
+        TypeAlias(Box<TypeAlias>),
+        Const(Box<ConstItem>),
+        Static(Box<StaticItem>),
+        Use(Box<UseTree>),
+        Mod(Box<ModItem>),
         /// An item the parser could not parse.
         Err,
     }
@@ -293,6 +300,101 @@ mod node {
         pub output: Option<Type>,
         /// `None` for a function with no body (e.g. a trait method declaration).
         pub body: Option<Block>,
+    }
+
+    /// A `struct` definition.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct StructDef {
+        pub ident: Ident,
+        pub body: VariantData,
+    }
+
+    /// The body shared by structs and enum variants: named fields, tuple fields, or unit.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum VariantData {
+        /// `{ a: A, b: B }`
+        Named(Vec<FieldDef>),
+        /// `(A, B)`
+        Tuple(Vec<FieldDef>),
+        /// no body
+        Unit,
+    }
+
+    /// A field of a struct or enum variant. Tuple fields have no `ident`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct FieldDef {
+        pub span: Span,
+        pub vis: Visibility,
+        pub ident: Option<Ident>,
+        pub ty: Type,
+    }
+
+    /// An `enum` definition.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct EnumDef {
+        pub ident: Ident,
+        pub variants: Vec<Variant>,
+    }
+
+    /// One variant of an `enum`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Variant {
+        pub span: Span,
+        pub ident: Ident,
+        pub body: VariantData,
+        /// An explicit discriminant, as in `Variant = 1`.
+        pub disc: Option<Box<Expr>>,
+    }
+
+    /// A `type Name = Ty;` alias.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct TypeAlias {
+        pub ident: Ident,
+        pub ty: Option<Type>,
+    }
+
+    /// A `const NAME: Ty = expr;` item.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct ConstItem {
+        pub ident: Ident,
+        pub ty: Type,
+        pub expr: Option<Box<Expr>>,
+    }
+
+    /// A `static NAME: Ty = expr;` item.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct StaticItem {
+        pub ident: Ident,
+        pub is_mut: bool,
+        pub ty: Type,
+        pub expr: Option<Box<Expr>>,
+    }
+
+    /// A `mod name { .. }` or external `mod name;` module.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct ModItem {
+        pub ident: Ident,
+        /// `None` for an external module declaration `mod name;`.
+        pub items: Option<Vec<Item>>,
+    }
+
+    /// A `use` tree such as `a::b::{c, d as e, *}`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct UseTree {
+        pub span: Span,
+        pub prefix: Path,
+        pub kind: UseTreeKind,
+    }
+
+    /// What a [`UseTree`] does after its prefix path.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum UseTreeKind {
+        /// `use a::b;` or `use a::b as c;`
+        Simple(Option<Ident>),
+        /// `use a::*;`
+        Glob,
+        /// `use a::{b, c};`
+        Nested(Vec<UseTree>),
     }
 
     /// One parameter of a function, `pat: ty`.

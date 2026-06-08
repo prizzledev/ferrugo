@@ -127,4 +127,36 @@ mod tests {
         // `(if ...) - x`. If the parser got this wrong, the round trip would change shape.
         assert_structural_idempotent("fn f(c: i32, x: i32) { if c > 0 { g(); } else { h(); } -x; }");
     }
+
+    #[test]
+    fn structs_round_trip() {
+        assert_structural_idempotent("struct Unit;");
+        assert_structural_idempotent("struct Pair(i32, i32);");
+        assert_structural_idempotent("struct Point { x: i32, y: i32 }");
+        assert_structural_idempotent("pub struct Wrapper { pub inner: i32 }");
+    }
+
+    #[test]
+    fn enums_round_trip() {
+        assert_structural_idempotent("enum Dir { North, South, East, West }");
+        assert_structural_idempotent("enum Shape { Circle(i32), Rect { w: i32, h: i32 }, Empty }");
+        assert_structural_idempotent("enum Code { Ok = 0, Err = 1 }");
+    }
+
+    #[test]
+    fn consts_statics_aliases_round_trip() {
+        assert_structural_idempotent("const MAX: i32 = 100;");
+        assert_structural_idempotent("static mut COUNTER: i32 = 0;");
+        assert_structural_idempotent("type Id = i32;");
+    }
+
+    #[test]
+    fn use_and_mod_round_trip() {
+        assert_structural_idempotent("use std::collections::HashMap;");
+        assert_structural_idempotent("use std::fmt as formatting;");
+        assert_structural_idempotent("use std::io::*;");
+        assert_structural_idempotent("use std::collections::{HashMap, HashSet};");
+        assert_structural_idempotent("mod inner { fn helper() {} const N: i32 = 1; }");
+        assert_structural_idempotent("mod external;");
+    }
 }

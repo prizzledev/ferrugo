@@ -15,8 +15,10 @@
 //! comment reattachment, and source maps arrive in the codegen-completeness phase.
 
 use ferrugo_ast::{
-    AttrStyle, Attribute, Block, Crate, Expr, ExprKind, Fn, Ident, Item, ItemKind, Lit, LitKind, Local, Param,
-    Pat, PatKind, Path, Stmt, StmtKind, Type, TypeKind, UnOp, Visibility, VisibilityKind, expr_precedence,
+    AttrStyle, Attribute, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn, Ident, Item,
+    ItemKind, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, StaticItem, Stmt, StmtKind, StructDef,
+    Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind,
+    expr_precedence,
 };
 use ferrugo_ast::{PREC_PREFIX, PREC_UNAMBIGUOUS};
 
@@ -138,7 +140,198 @@ fn emit_item(item: &Item, p: &mut Printer) {
     emit_visibility(&item.vis, p);
     match &item.kind {
         ItemKind::Fn(f) => emit_fn(f, p),
+        ItemKind::Struct(s) => emit_struct(s, p),
+        ItemKind::Enum(e) => emit_enum(e, p),
+        ItemKind::TypeAlias(t) => emit_type_alias(t, p),
+        ItemKind::Const(c) => emit_const(c, p),
+        ItemKind::Static(s) => emit_static(s, p),
+        ItemKind::Use(u) => {
+            p.word("use ");
+            emit_use_tree(u, p);
+            p.word(";");
+        }
+        ItemKind::Mod(m) => emit_mod(m, p),
         ItemKind::Err => p.word("/* error */"),
+    }
+}
+
+fn emit_struct(s: &StructDef, p: &mut Printer) {
+    p.word("struct ");
+    emit_ident(&s.ident, p);
+    match &s.body {
+        VariantData::Unit => p.word(";"),
+        VariantData::Tuple(fields) => {
+            emit_tuple_fields(fields, p);
+            p.word(";");
+        }
+        VariantData::Named(fields) => {
+            p.word(" ");
+            emit_named_fields(fields, p);
+        }
+    }
+}
+
+fn emit_named_fields(fields: &[FieldDef], p: &mut Printer) {
+    if fields.is_empty() {
+        p.word("{}");
+        return;
+    }
+    p.word("{");
+    p.indent += 1;
+    for field in fields {
+        p.newline();
+        emit_field(field, p);
+        p.word(",");
+    }
+    p.indent -= 1;
+    p.newline();
+    p.word("}");
+}
+
+fn emit_tuple_fields(fields: &[FieldDef], p: &mut Printer) {
+    p.word("(");
+    for (i, field) in fields.iter().enumerate() {
+        if i > 0 {
+            p.word(", ");
+        }
+        emit_field(field, p);
+    }
+    p.word(")");
+}
+
+fn emit_field(field: &FieldDef, p: &mut Printer) {
+    emit_visibility(&field.vis, p);
+    if let Some(ident) = &field.ident {
+        emit_ident(ident, p);
+        p.word(": ");
+    }
+    emit_type(&field.ty, p);
+}
+
+fn emit_enum(e: &EnumDef, p: &mut Printer) {
+    p.word("enum ");
+    emit_ident(&e.ident, p);
+    if e.variants.is_empty() {
+        p.word(" {}");
+        return;
+    }
+    p.word(" {");
+    p.indent += 1;
+    for variant in &e.variants {
+        p.newline();
+        emit_variant(variant, p);
+        p.word(",");
+    }
+    p.indent -= 1;
+    p.newline();
+    p.word("}");
+}
+
+fn emit_variant(variant: &Variant, p: &mut Printer) {
+    emit_ident(&variant.ident, p);
+    match &variant.body {
+        VariantData::Unit => {}
+        VariantData::Tuple(fields) => emit_tuple_fields(fields, p),
+        VariantData::Named(fields) => {
+            p.word(" ");
+            emit_named_fields(fields, p);
+        }
+    }
+    if let Some(disc) = &variant.disc {
+        p.word(" = ");
+        emit_expr(disc, p);
+    }
+}
+
+fn emit_type_alias(t: &TypeAlias, p: &mut Printer) {
+    p.word("type ");
+    emit_ident(&t.ident, p);
+    if let Some(ty) = &t.ty {
+        p.word(" = ");
+        emit_type(ty, p);
+    }
+    p.word(";");
+}
+
+fn emit_const(c: &ConstItem, p: &mut Printer) {
+    p.word("const ");
+    emit_ident(&c.ident, p);
+    p.word(": ");
+    emit_type(&c.ty, p);
+    if let Some(expr) = &c.expr {
+        p.word(" = ");
+        emit_expr(expr, p);
+    }
+    p.word(";");
+}
+
+fn emit_static(s: &StaticItem, p: &mut Printer) {
+    p.word("static ");
+    if s.is_mut {
+        p.word("mut ");
+    }
+    emit_ident(&s.ident, p);
+    p.word(": ");
+    emit_type(&s.ty, p);
+    if let Some(expr) = &s.expr {
+        p.word(" = ");
+        emit_expr(expr, p);
+    }
+    p.word(";");
+}
+
+fn emit_mod(m: &ModItem, p: &mut Printer) {
+    p.word("mod ");
+    emit_ident(&m.ident, p);
+    match &m.items {
+        None => p.word(";"),
+        Some(items) if items.is_empty() => p.word(" {}"),
+        Some(items) => {
+            p.word(" {");
+            p.indent += 1;
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    p.word("\n");
+                }
+                p.newline();
+                emit_item(item, p);
+            }
+            p.indent -= 1;
+            p.newline();
+            p.word("}");
+        }
+    }
+}
+
+fn emit_use_tree(tree: &UseTree, p: &mut Printer) {
+    emit_path(&tree.prefix, p);
+    let has_prefix = !tree.prefix.segments.is_empty();
+    match &tree.kind {
+        UseTreeKind::Simple(alias) => {
+            if let Some(alias) = alias {
+                p.word(" as ");
+                emit_ident(alias, p);
+            }
+        }
+        UseTreeKind::Glob => {
+            if has_prefix {
+                p.word("::");
+            }
+            p.word("*");
+        }
+        UseTreeKind::Nested(trees) => {
+            if has_prefix {
+                p.word("::");
+            }
+            p.word("{");
+            for (i, sub) in trees.iter().enumerate() {
+                if i > 0 {
+                    p.word(", ");
+                }
+                emit_use_tree(sub, p);
+            }
+            p.word("}");
+        }
     }
 }
 

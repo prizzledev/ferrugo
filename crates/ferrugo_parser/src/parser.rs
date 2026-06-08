@@ -6,9 +6,10 @@
 //! so a single parse surfaces multiple errors. Every loop guarantees forward progress.
 
 use ferrugo_ast::{
-    AttrStyle, Attribute, BinOp, BinOpKind, Block, Crate, Expr, ExprKind, Fn, Ident, Item, ItemKind, Lit,
-    LitKind, Local, Param, Pat, PatKind, Path, PathSegment, Stmt, StmtKind, Type, TypeKind, UnOp, UnOpKind,
-    Visibility, VisibilityKind,
+    AttrStyle, Attribute, BinOp, BinOpKind, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn,
+    Ident, Item, ItemKind, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment, StaticItem,
+    Stmt, StmtKind, StructDef, Type, TypeAlias, TypeKind, UnOp, UnOpKind, UseTree, UseTreeKind, Variant,
+    VariantData, Visibility, VisibilityKind,
 };
 use ferrugo_common::{Atom, BytePos, Diagnostic, DiagnosticSink, Edition, ErrorCode, Span, kw};
 use ferrugo_lexer::{Lit as LexLit, LitKind as LexLitKind, Token, TokenKind as Tk};
@@ -157,12 +158,225 @@ impl<'a> Parser<'a> {
         let vis = self.parse_visibility();
         let kind = if self.at_keyword(*kw::FN) {
             ItemKind::Fn(Box::new(self.parse_fn()))
+        } else if self.at_keyword(*kw::STRUCT) {
+            ItemKind::Struct(Box::new(self.parse_struct()))
+        } else if self.at_keyword(*kw::ENUM) {
+            ItemKind::Enum(Box::new(self.parse_enum()))
+        } else if self.at_keyword(*kw::TYPE) {
+            ItemKind::TypeAlias(Box::new(self.parse_type_alias()))
+        } else if self.at_keyword(*kw::CONST) {
+            ItemKind::Const(Box::new(self.parse_const()))
+        } else if self.at_keyword(*kw::STATIC) {
+            ItemKind::Static(Box::new(self.parse_static()))
+        } else if self.at_keyword(*kw::USE) {
+            ItemKind::Use(Box::new(self.parse_use()))
+        } else if self.at_keyword(*kw::MOD) {
+            ItemKind::Mod(Box::new(self.parse_mod()))
         } else {
             self.err_expected("an item");
             self.recover_to_item();
             ItemKind::Err
         };
         Item { span: self.span_from(lo), attrs, vis, kind }
+    }
+
+    fn at_item_start(&self) -> bool {
+        [*kw::FN, *kw::STRUCT, *kw::ENUM, *kw::TYPE, *kw::CONST, *kw::STATIC, *kw::USE, *kw::MOD, *kw::PUB]
+            .iter()
+            .any(|&k| self.at_keyword(k))
+    }
+
+    fn parse_struct(&mut self) -> StructDef {
+        self.eat_keyword(*kw::STRUCT);
+        let ident = self.parse_ident();
+        let body = if self.check(&Tk::OpenBrace) {
+            self.parse_named_fields()
+        } else if self.check(&Tk::OpenParen) {
+            let fields = self.parse_tuple_fields();
+            self.expect(&Tk::Semi);
+            VariantData::Tuple(fields)
+        } else {
+            self.expect(&Tk::Semi);
+            VariantData::Unit
+        };
+        StructDef { ident, body }
+    }
+
+    fn parse_named_fields(&mut self) -> VariantData {
+        self.expect(&Tk::OpenBrace);
+        let mut fields = Vec::new();
+        while !self.check(&Tk::CloseBrace) && !self.at_eof() {
+            let before = self.pos;
+            let field_lo = self.lo();
+            let vis = self.parse_visibility();
+            let ident = self.parse_ident();
+            self.expect(&Tk::Colon);
+            let ty = self.parse_type();
+            fields.push(FieldDef { span: self.span_from(field_lo), vis, ident: Some(ident), ty });
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseBrace);
+        VariantData::Named(fields)
+    }
+
+    fn parse_tuple_fields(&mut self) -> Vec<FieldDef> {
+        self.expect(&Tk::OpenParen);
+        let mut fields = Vec::new();
+        while !self.check(&Tk::CloseParen) && !self.at_eof() {
+            let before = self.pos;
+            let field_lo = self.lo();
+            let vis = self.parse_visibility();
+            let ty = self.parse_type();
+            fields.push(FieldDef { span: self.span_from(field_lo), vis, ident: None, ty });
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseParen);
+        fields
+    }
+
+    fn parse_enum(&mut self) -> EnumDef {
+        self.eat_keyword(*kw::ENUM);
+        let ident = self.parse_ident();
+        self.expect(&Tk::OpenBrace);
+        let mut variants = Vec::new();
+        while !self.check(&Tk::CloseBrace) && !self.at_eof() {
+            let before = self.pos;
+            variants.push(self.parse_variant());
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseBrace);
+        EnumDef { ident, variants }
+    }
+
+    fn parse_variant(&mut self) -> Variant {
+        let lo = self.lo();
+        let ident = self.parse_ident();
+        let body = if self.check(&Tk::OpenBrace) {
+            self.parse_named_fields()
+        } else if self.check(&Tk::OpenParen) {
+            VariantData::Tuple(self.parse_tuple_fields())
+        } else {
+            VariantData::Unit
+        };
+        let disc = if self.eat(&Tk::Eq) { Some(Box::new(self.parse_expr())) } else { None };
+        Variant { span: self.span_from(lo), ident, body, disc }
+    }
+
+    fn parse_type_alias(&mut self) -> TypeAlias {
+        self.eat_keyword(*kw::TYPE);
+        let ident = self.parse_ident();
+        let ty = if self.eat(&Tk::Eq) { Some(self.parse_type()) } else { None };
+        self.expect(&Tk::Semi);
+        TypeAlias { ident, ty }
+    }
+
+    fn parse_const(&mut self) -> ConstItem {
+        self.eat_keyword(*kw::CONST);
+        let ident = self.parse_ident();
+        self.expect(&Tk::Colon);
+        let ty = self.parse_type();
+        let expr = if self.eat(&Tk::Eq) { Some(Box::new(self.parse_expr())) } else { None };
+        self.expect(&Tk::Semi);
+        ConstItem { ident, ty, expr }
+    }
+
+    fn parse_static(&mut self) -> StaticItem {
+        self.eat_keyword(*kw::STATIC);
+        let is_mut = self.eat_keyword(*kw::MUT);
+        let ident = self.parse_ident();
+        self.expect(&Tk::Colon);
+        let ty = self.parse_type();
+        let expr = if self.eat(&Tk::Eq) { Some(Box::new(self.parse_expr())) } else { None };
+        self.expect(&Tk::Semi);
+        StaticItem { ident, is_mut, ty, expr }
+    }
+
+    fn parse_mod(&mut self) -> ModItem {
+        self.eat_keyword(*kw::MOD);
+        let ident = self.parse_ident();
+        if self.eat(&Tk::Semi) {
+            return ModItem { ident, items: None };
+        }
+        self.expect(&Tk::OpenBrace);
+        let mut items = Vec::new();
+        while !self.check(&Tk::CloseBrace) && !self.at_eof() {
+            let before = self.pos;
+            items.push(self.parse_item());
+            if self.pos == before {
+                self.bump();
+            }
+        }
+        self.expect(&Tk::CloseBrace);
+        ModItem { ident, items: Some(items) }
+    }
+
+    fn parse_use(&mut self) -> UseTree {
+        self.eat_keyword(*kw::USE);
+        let tree = self.parse_use_tree();
+        self.expect(&Tk::Semi);
+        tree
+    }
+
+    fn parse_use_tree(&mut self) -> UseTree {
+        let lo = self.lo();
+        let mut segments = Vec::new();
+        loop {
+            if self.check(&Tk::Star) {
+                self.bump();
+                let prefix = Path { span: self.span_from(lo), segments };
+                return UseTree { span: self.span_from(lo), prefix, kind: UseTreeKind::Glob };
+            }
+            if self.check(&Tk::OpenBrace) {
+                let nested = self.parse_use_group();
+                let prefix = Path { span: self.span_from(lo), segments };
+                return UseTree { span: self.span_from(lo), prefix, kind: UseTreeKind::Nested(nested) };
+            }
+            if matches!(self.cur().kind, Tk::Ident(_) | Tk::RawIdent(_)) {
+                let seg_lo = self.lo();
+                let ident = self.parse_ident();
+                segments.push(PathSegment { span: self.span_from(seg_lo), ident });
+                if self.check(&Tk::PathSep) {
+                    self.bump();
+                    continue;
+                }
+            }
+            break;
+        }
+        let alias = if self.eat_keyword(*kw::AS) { Some(self.parse_ident()) } else { None };
+        let prefix = Path { span: self.span_from(lo), segments };
+        UseTree { span: self.span_from(lo), prefix, kind: UseTreeKind::Simple(alias) }
+    }
+
+    fn parse_use_group(&mut self) -> Vec<UseTree> {
+        self.expect(&Tk::OpenBrace);
+        let mut trees = Vec::new();
+        while !self.check(&Tk::CloseBrace) && !self.at_eof() {
+            let before = self.pos;
+            trees.push(self.parse_use_tree());
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseBrace);
+        trees
     }
 
     fn parse_fn(&mut self) -> Fn {
@@ -678,7 +892,7 @@ impl<'a> Parser<'a> {
     }
 
     fn recover_to_item(&mut self) {
-        while !self.at_eof() && !self.at_keyword(*kw::FN) {
+        while !self.at_eof() && !self.at_item_start() && !self.check(&Tk::CloseBrace) {
             self.bump();
         }
     }
