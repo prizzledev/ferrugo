@@ -1,0 +1,616 @@
+//! The recursive-descent + Pratt parser.
+//!
+//! The parser consumes a flat token slice and produces AST nodes, reporting recoverable
+//! problems to a [`DiagnosticSink`] and never panicking. On an unexpected token it emits a
+//! diagnostic and produces an `Err` recovery node (or skips to a synchronisation point),
+//! so a single parse surfaces multiple errors. Every loop guarantees forward progress.
+
+use ferrugo_ast::{
+    AttrStyle, Attribute, BinOp, BinOpKind, Block, Crate, Expr, ExprKind, Fn, Ident, Item, ItemKind, Lit,
+    LitKind, Local, Param, Pat, PatKind, Path, PathSegment, Stmt, StmtKind, Type, TypeKind, UnOp, UnOpKind,
+    Visibility, VisibilityKind,
+};
+use ferrugo_common::{Atom, BytePos, Diagnostic, DiagnosticSink, Edition, ErrorCode, Span, kw};
+use ferrugo_lexer::{Lit as LexLit, LitKind as LexLitKind, Token, TokenKind as Tk};
+
+/// The parser state: a token slice plus a cursor and the diagnostics sink.
+pub struct Parser<'a> {
+    tokens: &'a [Token],
+    pos: usize,
+    prev_hi: BytePos,
+    edition: Edition,
+    sink: &'a mut dyn DiagnosticSink,
+}
+
+impl<'a> Parser<'a> {
+    /// Creates a parser over `tokens` (which must end with [`Tk::Eof`]).
+    pub fn new(tokens: &'a [Token], edition: Edition, sink: &'a mut dyn DiagnosticSink) -> Parser<'a> {
+        let prev_hi = tokens.first().map_or(BytePos(0), |t| t.span.lo);
+        Parser { tokens, pos: 0, prev_hi, edition, sink }
+    }
+
+    /// The edition this parser interprets source under.
+    #[must_use]
+    pub fn edition(&self) -> Edition {
+        self.edition
+    }
+
+    // ---- token cursor ----------------------------------------------------------------
+
+    fn cur(&self) -> &Token {
+        // `pos` never advances past the final Eof token, so this never goes out of bounds.
+        self.tokens.get(self.pos).or_else(|| self.tokens.last()).expect("token stream is non-empty")
+    }
+
+    fn lo(&self) -> BytePos {
+        self.cur().span.lo
+    }
+
+    fn span_from(&self, lo: BytePos) -> Span {
+        Span::new(lo, self.prev_hi)
+    }
+
+    fn bump(&mut self) -> Token {
+        let token = self.cur().clone();
+        self.prev_hi = token.span.hi;
+        if self.pos + 1 < self.tokens.len() {
+            self.pos += 1;
+        }
+        token
+    }
+
+    fn at_eof(&self) -> bool {
+        matches!(self.cur().kind, Tk::Eof)
+    }
+
+    fn check(&self, kind: &Tk) -> bool {
+        &self.cur().kind == kind
+    }
+
+    fn eat(&mut self, kind: &Tk) -> bool {
+        if self.check(kind) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, kind: &Tk) -> bool {
+        if self.check(kind) {
+            self.bump();
+            true
+        } else {
+            self.err_expected(kind.description());
+            false
+        }
+    }
+
+    fn at_keyword(&self, keyword: Atom) -> bool {
+        matches!(self.cur().kind, Tk::Ident(a) if a == keyword)
+    }
+
+    fn eat_keyword(&mut self, keyword: Atom) -> bool {
+        if self.at_keyword(keyword) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    // ---- diagnostics -----------------------------------------------------------------
+
+    fn err_expected(&mut self, what: &str) {
+        let span = self.cur().span;
+        let found = self.cur().kind.description();
+        self.sink.emit(
+            Diagnostic::error(format!("expected {what}, found {found}"))
+                .with_code(ErrorCode::UNEXPECTED_TOKEN)
+                .with_primary(span, format!("expected {what}")),
+        );
+    }
+
+    // ---- public entry points ---------------------------------------------------------
+
+    /// Parses a whole source file into a [`Crate`].
+    pub fn parse_crate(&mut self) -> Crate {
+        let lo = self.lo();
+        let attrs = self.parse_inner_attrs();
+        let mut items = Vec::new();
+        while !self.at_eof() {
+            let before = self.pos;
+            items.push(self.parse_item());
+            if self.pos == before {
+                // The item parser made no progress; skip a token to avoid looping.
+                self.bump();
+            }
+        }
+        Crate { span: self.span_from(lo), attrs, items }
+    }
+
+    /// Parses a single expression, then expects end of input.
+    pub fn parse_expr_entry(&mut self) -> Expr {
+        let expr = self.parse_expr();
+        self.expect_eof();
+        expr
+    }
+
+    /// Parses a single item, then expects end of input.
+    pub fn parse_item_entry(&mut self) -> Item {
+        let item = self.parse_item();
+        self.expect_eof();
+        item
+    }
+
+    fn expect_eof(&mut self) {
+        if !self.at_eof() {
+            self.err_expected("end of input");
+        }
+    }
+
+    // ---- items -----------------------------------------------------------------------
+
+    fn parse_item(&mut self) -> Item {
+        let lo = self.lo();
+        let attrs = self.parse_outer_attrs();
+        let vis = self.parse_visibility();
+        let kind = if self.at_keyword(*kw::FN) {
+            ItemKind::Fn(Box::new(self.parse_fn()))
+        } else {
+            self.err_expected("an item");
+            self.recover_to_item();
+            ItemKind::Err
+        };
+        Item { span: self.span_from(lo), attrs, vis, kind }
+    }
+
+    fn parse_fn(&mut self) -> Fn {
+        self.eat_keyword(*kw::FN);
+        let ident = self.parse_ident();
+        self.expect(&Tk::OpenParen);
+        let mut inputs = Vec::new();
+        while !self.check(&Tk::CloseParen) && !self.at_eof() {
+            let before = self.pos;
+            inputs.push(self.parse_param());
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseParen);
+        let output = if self.eat(&Tk::RArrow) { Some(self.parse_type()) } else { None };
+        let body = if self.check(&Tk::OpenBrace) {
+            Some(self.parse_block())
+        } else {
+            self.eat(&Tk::Semi);
+            None
+        };
+        Fn { ident, inputs, output, body }
+    }
+
+    fn parse_param(&mut self) -> Param {
+        let lo = self.lo();
+        let pat = self.parse_pat();
+        self.expect(&Tk::Colon);
+        let ty = self.parse_type();
+        Param { span: self.span_from(lo), pat, ty }
+    }
+
+    fn parse_visibility(&mut self) -> Visibility {
+        let lo = self.lo();
+        if self.eat_keyword(*kw::PUB) {
+            // `pub(crate)` / `pub(in path)` restrictions are skipped for this slice.
+            if self.check(&Tk::OpenParen) {
+                self.skip_balanced(&Tk::OpenParen, &Tk::CloseParen);
+            }
+            Visibility { span: self.span_from(lo), kind: VisibilityKind::Public }
+        } else {
+            Visibility { span: Span::new(lo, lo), kind: VisibilityKind::Inherited }
+        }
+    }
+
+    fn parse_outer_attrs(&mut self) -> Vec<Attribute> {
+        let mut attrs = Vec::new();
+        while self.check(&Tk::Pound) && !matches!(self.peek_kind(1), Tk::Not) {
+            if let Some(attr) = self.parse_attr() {
+                attrs.push(attr);
+            } else {
+                break;
+            }
+        }
+        attrs
+    }
+
+    fn parse_inner_attrs(&mut self) -> Vec<Attribute> {
+        let mut attrs = Vec::new();
+        while self.check(&Tk::Pound) && matches!(self.peek_kind(1), Tk::Not) {
+            if let Some(attr) = self.parse_attr() {
+                attrs.push(attr);
+            } else {
+                break;
+            }
+        }
+        attrs
+    }
+
+    fn parse_attr(&mut self) -> Option<Attribute> {
+        let lo = self.lo();
+        self.bump(); // `#`
+        let style = if self.eat(&Tk::Not) { AttrStyle::Inner } else { AttrStyle::Outer };
+        if !self.expect(&Tk::OpenBracket) {
+            return None;
+        }
+        let path = self.parse_path();
+        // Arguments (e.g. `derive(Clone)`) are skipped for this slice.
+        self.skip_to_close_bracket();
+        Some(Attribute { span: self.span_from(lo), style, path })
+    }
+
+    // ---- statements and blocks -------------------------------------------------------
+
+    fn parse_block(&mut self) -> Block {
+        let lo = self.lo();
+        self.expect(&Tk::OpenBrace);
+        let mut stmts = Vec::new();
+        while !self.check(&Tk::CloseBrace) && !self.at_eof() {
+            let before = self.pos;
+            stmts.push(self.parse_stmt());
+            if self.pos == before {
+                self.bump();
+            }
+        }
+        self.expect(&Tk::CloseBrace);
+        Block { span: self.span_from(lo), stmts }
+    }
+
+    fn parse_stmt(&mut self) -> Stmt {
+        let lo = self.lo();
+        if self.check(&Tk::Semi) {
+            self.bump();
+            return Stmt { span: self.span_from(lo), kind: StmtKind::Empty };
+        }
+        if self.at_keyword(*kw::LET) {
+            let local = self.parse_local();
+            return Stmt { span: self.span_from(lo), kind: StmtKind::Local(Box::new(local)) };
+        }
+        if self.at_keyword(*kw::FN) {
+            let item = self.parse_item();
+            return Stmt { span: self.span_from(lo), kind: StmtKind::Item(Box::new(item)) };
+        }
+
+        let expr = self.parse_expr();
+        let kind = if self.eat(&Tk::Semi) {
+            StmtKind::Semi(Box::new(expr))
+        } else if self.check(&Tk::CloseBrace) {
+            // Trailing expression: the block's value.
+            StmtKind::Expr(Box::new(expr))
+        } else {
+            self.err_expected("`;`");
+            StmtKind::Semi(Box::new(expr))
+        };
+        Stmt { span: self.span_from(lo), kind }
+    }
+
+    fn parse_local(&mut self) -> Local {
+        let lo = self.lo();
+        self.eat_keyword(*kw::LET);
+        let pat = self.parse_pat();
+        let ty = if self.eat(&Tk::Colon) { Some(self.parse_type()) } else { None };
+        let init = if self.eat(&Tk::Eq) { Some(Box::new(self.parse_expr())) } else { None };
+        self.expect(&Tk::Semi);
+        Local { span: self.span_from(lo), pat, ty, init }
+    }
+
+    // ---- patterns --------------------------------------------------------------------
+
+    fn parse_pat(&mut self) -> Pat {
+        let lo = self.lo();
+        let kind = match self.cur().kind {
+            Tk::Ident(a) if a == *kw::UNDERSCORE => {
+                self.bump();
+                PatKind::Wild
+            }
+            Tk::Ident(_) | Tk::RawIdent(_) => PatKind::Ident(self.parse_ident()),
+            _ => {
+                self.err_expected("a pattern");
+                PatKind::Err
+            }
+        };
+        Pat { span: self.span_from(lo), kind }
+    }
+
+    // ---- types -----------------------------------------------------------------------
+
+    fn parse_type(&mut self) -> Type {
+        let lo = self.lo();
+        let kind = match self.cur().kind {
+            Tk::Ident(a) if a == *kw::UNDERSCORE => {
+                self.bump();
+                TypeKind::Infer
+            }
+            Tk::Not => {
+                self.bump();
+                TypeKind::Never
+            }
+            Tk::Ident(_) | Tk::RawIdent(_) => TypeKind::Path(self.parse_path()),
+            Tk::OpenParen => self.parse_tuple_or_paren_type(),
+            _ => {
+                self.err_expected("a type");
+                TypeKind::Err
+            }
+        };
+        Type { span: self.span_from(lo), kind }
+    }
+
+    fn parse_tuple_or_paren_type(&mut self) -> TypeKind {
+        self.bump(); // `(`
+        let mut elems = Vec::new();
+        let mut trailing_comma = false;
+        while !self.check(&Tk::CloseParen) && !self.at_eof() {
+            let before = self.pos;
+            elems.push(self.parse_type());
+            if self.pos == before {
+                self.bump();
+            }
+            if self.eat(&Tk::Comma) {
+                trailing_comma = true;
+            } else {
+                trailing_comma = false;
+                break;
+            }
+        }
+        self.expect(&Tk::CloseParen);
+        if elems.len() == 1 && !trailing_comma {
+            // `(T)` is just `T`.
+            elems.pop().map_or(TypeKind::Err, |t| t.kind)
+        } else {
+            TypeKind::Tuple(elems)
+        }
+    }
+
+    // ---- paths and identifiers -------------------------------------------------------
+
+    fn parse_path(&mut self) -> Path {
+        let lo = self.lo();
+        let mut segments = Vec::new();
+        loop {
+            let seg_lo = self.lo();
+            let ident = self.parse_ident();
+            segments.push(PathSegment { span: self.span_from(seg_lo), ident });
+            if self.check(&Tk::PathSep) && matches!(self.peek_kind(1), Tk::Ident(_) | Tk::RawIdent(_)) {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        Path { span: self.span_from(lo), segments }
+    }
+
+    fn parse_ident(&mut self) -> Ident {
+        let lo = self.lo();
+        match self.cur().kind {
+            Tk::Ident(name) => {
+                self.bump();
+                Ident { name, span: self.span_from(lo), is_raw: false }
+            }
+            Tk::RawIdent(name) => {
+                self.bump();
+                Ident { name, span: self.span_from(lo), is_raw: true }
+            }
+            _ => {
+                self.err_expected("an identifier");
+                Ident { name: Atom::new(""), span: Span::new(lo, lo), is_raw: false }
+            }
+        }
+    }
+
+    // ---- expressions (Pratt) ---------------------------------------------------------
+
+    /// Parses an expression with the lowest binding power.
+    pub fn parse_expr(&mut self) -> Expr {
+        self.parse_expr_bp(0)
+    }
+
+    fn parse_expr_bp(&mut self, min_bp: u8) -> Expr {
+        let mut lhs = self.parse_prefix();
+        while let Some(op) = self.peek_binop() {
+            let prec = op.precedence();
+            if prec < min_bp {
+                break;
+            }
+            let op_lo = self.lo();
+            self.bump();
+            let op_span = self.span_from(op_lo);
+            // Left-associative: the right operand must bind more tightly.
+            let rhs = self.parse_expr_bp(prec + 1);
+            let span = lhs.span.to(rhs.span);
+            lhs = Expr::new(
+                ExprKind::Binary(BinOp { node: op, span: op_span }, Box::new(lhs), Box::new(rhs)),
+                span,
+            );
+        }
+        lhs
+    }
+
+    fn parse_prefix(&mut self) -> Expr {
+        let lo = self.lo();
+        let unop = match self.cur().kind {
+            Tk::Minus => Some(UnOpKind::Neg),
+            Tk::Not => Some(UnOpKind::Not),
+            Tk::Star => Some(UnOpKind::Deref),
+            _ => None,
+        };
+        if let Some(node) = unop {
+            let op_lo = self.lo();
+            self.bump();
+            let op_span = self.span_from(op_lo);
+            let operand = self.parse_prefix();
+            return Expr::new(
+                ExprKind::Unary(UnOp { node, span: op_span }, Box::new(operand)),
+                self.span_from(lo),
+            );
+        }
+        self.parse_postfix()
+    }
+
+    fn parse_postfix(&mut self) -> Expr {
+        let lo = self.lo();
+        let mut expr = self.parse_primary();
+        loop {
+            if self.check(&Tk::OpenParen) {
+                let args = self.parse_call_args();
+                expr = Expr::new(ExprKind::Call(Box::new(expr), args), self.span_from(lo));
+            } else {
+                break;
+            }
+        }
+        expr
+    }
+
+    fn parse_call_args(&mut self) -> Vec<Expr> {
+        self.expect(&Tk::OpenParen);
+        let mut args = Vec::new();
+        while !self.check(&Tk::CloseParen) && !self.at_eof() {
+            let before = self.pos;
+            args.push(self.parse_expr());
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseParen);
+        args
+    }
+
+    fn parse_primary(&mut self) -> Expr {
+        let lo = self.lo();
+        match self.cur().kind.clone() {
+            Tk::Literal(lit) => {
+                self.bump();
+                let span = self.span_from(lo);
+                Expr::new(ExprKind::Lit(map_lit(&lit, span)), span)
+            }
+            Tk::Ident(a) if a == *kw::TRUE || a == *kw::FALSE => {
+                self.bump();
+                let span = self.span_from(lo);
+                Expr::new(
+                    ExprKind::Lit(Lit { span, kind: LitKind::Bool, symbol: a, suffix: None }),
+                    span,
+                )
+            }
+            Tk::Ident(_) | Tk::RawIdent(_) => {
+                let path = self.parse_path();
+                Expr::new(ExprKind::Path(path), self.span_from(lo))
+            }
+            Tk::OpenParen => {
+                self.bump();
+                if self.eat(&Tk::CloseParen) {
+                    // `()` — no unit-expression node in this slice yet.
+                    self.err_expected("an expression");
+                    return Expr::new(ExprKind::Err, self.span_from(lo));
+                }
+                let inner = self.parse_expr();
+                self.expect(&Tk::CloseParen);
+                Expr::new(ExprKind::Paren(Box::new(inner)), self.span_from(lo))
+            }
+            _ => {
+                self.err_expected("an expression");
+                Expr::new(ExprKind::Err, self.span_from(lo))
+            }
+        }
+    }
+
+    fn peek_binop(&self) -> Option<BinOpKind> {
+        Some(match self.cur().kind {
+            Tk::Plus => BinOpKind::Add,
+            Tk::Minus => BinOpKind::Sub,
+            Tk::Star => BinOpKind::Mul,
+            Tk::Slash => BinOpKind::Div,
+            Tk::Percent => BinOpKind::Rem,
+            Tk::AndAnd => BinOpKind::And,
+            Tk::OrOr => BinOpKind::Or,
+            Tk::Caret => BinOpKind::BitXor,
+            Tk::And => BinOpKind::BitAnd,
+            Tk::Or => BinOpKind::BitOr,
+            Tk::Shl => BinOpKind::Shl,
+            Tk::Shr => BinOpKind::Shr,
+            Tk::EqEq => BinOpKind::Eq,
+            Tk::Ne => BinOpKind::Ne,
+            Tk::Lt => BinOpKind::Lt,
+            Tk::Le => BinOpKind::Le,
+            Tk::Gt => BinOpKind::Gt,
+            Tk::Ge => BinOpKind::Ge,
+            _ => return None,
+        })
+    }
+
+    // ---- lookahead and recovery ------------------------------------------------------
+
+    fn peek_kind(&self, n: usize) -> Tk {
+        self.tokens.get(self.pos + n).or_else(|| self.tokens.last()).map_or(Tk::Eof, |t| t.kind.clone())
+    }
+
+    fn recover_to_item(&mut self) {
+        while !self.at_eof() && !self.at_keyword(*kw::FN) {
+            self.bump();
+        }
+    }
+
+    fn skip_to_close_bracket(&mut self) {
+        let mut depth = 1u32;
+        while !self.at_eof() {
+            match self.cur().kind {
+                Tk::OpenBracket => depth += 1,
+                Tk::CloseBracket => {
+                    depth -= 1;
+                    self.bump();
+                    if depth == 0 {
+                        return;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    fn skip_balanced(&mut self, open: &Tk, close: &Tk) {
+        if !self.eat(open) {
+            return;
+        }
+        let mut depth = 1u32;
+        while !self.at_eof() {
+            if self.check(open) {
+                depth += 1;
+            } else if self.check(close) {
+                depth -= 1;
+                self.bump();
+                if depth == 0 {
+                    return;
+                }
+                continue;
+            }
+            self.bump();
+        }
+    }
+}
+
+fn map_lit(lit: &LexLit, span: Span) -> Lit {
+    let kind = match lit.kind {
+        LexLitKind::Int => LitKind::Int,
+        LexLitKind::Float => LitKind::Float,
+        LexLitKind::Str => LitKind::Str,
+        LexLitKind::Char => LitKind::Char,
+        LexLitKind::Byte => LitKind::Byte,
+        LexLitKind::ByteStr => LitKind::ByteStr,
+        LexLitKind::CStr => LitKind::CStr,
+        LexLitKind::Err => LitKind::Err,
+    };
+    Lit { span, kind, symbol: lit.symbol, suffix: lit.suffix }
+}
