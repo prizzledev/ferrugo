@@ -15,8 +15,9 @@
 //! comment reattachment, and source maps arrive in the codegen-completeness phase.
 
 use ferrugo_ast::{
-    Arm, AttrStyle, Attribute, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, FieldPat, Fn,
-    GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Ident, ImplItem, Item, ItemKind,
+    Arm, AttrStyle, Attribute, Block, Closure, ClosureParam, ConstItem, Crate, EnumDef, Expr, ExprKind,
+    FieldDef, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Ident,
+    ImplItem, Item, ItemKind,
     Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, SelfParam, StaticItem, Stmt, StmtKind,
     RangeLimits, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant,
     VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate, expr_precedence,
@@ -872,12 +873,75 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
                 emit_operand(end, expr_precedence(expr), false, p);
             }
         }
+        ExprKind::Tuple(elems) => {
+            p.word("(");
+            for (i, elem) in elems.iter().enumerate() {
+                if i > 0 {
+                    p.word(", ");
+                }
+                emit_expr(elem, p);
+            }
+            if elems.len() == 1 {
+                p.word(",");
+            }
+            p.word(")");
+        }
+        ExprKind::Array(elems) => {
+            p.word("[");
+            for (i, elem) in elems.iter().enumerate() {
+                if i > 0 {
+                    p.word(", ");
+                }
+                emit_expr(elem, p);
+            }
+            p.word("]");
+        }
+        ExprKind::Repeat(elem, count) => {
+            p.word("[");
+            emit_expr(elem, p);
+            p.word("; ");
+            emit_expr(count, p);
+            p.word("]");
+        }
+        ExprKind::Try(inner) => {
+            emit_callee(inner, p);
+            p.word("?");
+        }
+        ExprKind::Closure(closure) => emit_closure(closure, p),
         ExprKind::Paren(inner) => {
             p.word("(");
             emit_expr(inner, p);
             p.word(")");
         }
         ExprKind::Err => p.word("/* error */"),
+    }
+}
+
+fn emit_closure(closure: &Closure, p: &mut Printer) {
+    if closure.is_move {
+        p.word("move ");
+    }
+    p.word("|");
+    for (i, param) in closure.inputs.iter().enumerate() {
+        if i > 0 {
+            p.word(", ");
+        }
+        emit_closure_param(param, p);
+    }
+    p.word("|");
+    if let Some(output) = &closure.output {
+        p.word(" -> ");
+        emit_type(output, p);
+    }
+    p.word(" ");
+    emit_expr(&closure.body, p);
+}
+
+fn emit_closure_param(param: &ClosureParam, p: &mut Printer) {
+    emit_pat(&param.pat, p);
+    if let Some(ty) = &param.ty {
+        p.word(": ");
+        emit_type(ty, p);
     }
 }
 

@@ -110,7 +110,8 @@ pub fn expr_precedence(expr: &Expr) -> u8 {
         ExprKind::Unary(_, _) | ExprKind::Ref(_, _) => PREC_PREFIX,
         ExprKind::Cast(_, _) => PREC_CAST,
         ExprKind::Range(_, _, _) => PREC_RANGE,
-        ExprKind::Assign(_, _) | ExprKind::AssignOp(_, _, _) => PREC_ASSIGN,
+        // Closures and assignment bind the loosest.
+        ExprKind::Closure(_) | ExprKind::Assign(_, _) | ExprKind::AssignOp(_, _, _) => PREC_ASSIGN,
         _ => PREC_UNAMBIGUOUS,
     }
 }

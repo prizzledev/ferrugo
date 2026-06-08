@@ -217,6 +217,21 @@ mod tests {
     }
 
     #[test]
+    fn tuples_arrays_try_closures_round_trip() {
+        assert_structural_idempotent("fn f() -> T { (1, 2, 3) }");
+        assert_structural_idempotent("fn f() -> T { (1,) }");
+        assert_structural_idempotent("fn f() { g(()); }");
+        assert_structural_idempotent("fn f() -> A { [1, 2, 3] }");
+        assert_structural_idempotent("fn f() -> A { [0; 16] }");
+        assert_structural_idempotent("fn f() -> i32 { compute()? }");
+        assert_structural_idempotent("fn f() -> i32 { a.b()?.c()? }");
+        assert_structural_idempotent("fn f() { let g = |x| x + 1; }");
+        assert_structural_idempotent("fn f() { let g = |x: i32, y: i32| -> i32 { x + y }; }");
+        assert_structural_idempotent("fn f() { let g = move || compute(); }");
+        assert_structural_idempotent("fn f(v: V) { v.map(|x| x * 2); }");
+    }
+
+    #[test]
     fn compound_assignment_and_cast_round_trip() {
         assert_structural_idempotent("fn f() { x += 1; y -= 2; z *= 3; }");
         assert_structural_idempotent("fn f() { mask &= 1; flags |= 2; bits ^= 3; shifted <<= 4; back >>= 5; }");

@@ -6,8 +6,9 @@
 //! so a single parse surfaces multiple errors. Every loop guarantees forward progress.
 
 use ferrugo_ast::{
-    Arm, AttrStyle, Attribute, BinOp, BinOpKind, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef,
-    FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Generics, Ident,
+    Arm, AttrStyle, Attribute, BinOp, BinOpKind, Block, Closure, ClosureParam, ConstItem, Crate, EnumDef,
+    Expr, ExprKind, FieldDef, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam,
+    GenericParamKind, Generics, Ident,
     ImplItem, Item, ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment,
     RangeLimits, SelfParam, StaticItem, Stmt, StmtKind, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp,
     UnOpKind, UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind, WhereBounded,
@@ -1353,6 +1354,10 @@ impl<'a> Parser<'a> {
                     self.expect(&Tk::CloseBracket);
                     expr = Expr::new(ExprKind::Index(Box::new(expr), Box::new(index)), self.span_from(lo));
                 }
+                Tk::Question => {
+                    self.bump();
+                    expr = Expr::new(ExprKind::Try(Box::new(expr)), self.span_from(lo));
+                }
                 _ => break,
             }
         }
@@ -1428,30 +1433,124 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Expr::new(ExprKind::Continue, self.span_from(lo))
             }
+            Tk::Ident(a) if a == *kw::MOVE => {
+                self.bump();
+                self.parse_closure(true)
+            }
             Tk::Ident(_) | Tk::RawIdent(_) => {
                 let path = self.parse_path(PathStyle::Expr);
                 Expr::new(ExprKind::Path(path), self.span_from(lo))
             }
+            Tk::Or | Tk::OrOr => self.parse_closure(false),
             Tk::OpenBrace => {
                 let block = self.parse_block();
                 Expr::new(ExprKind::Block(Box::new(block)), self.span_from(lo))
             }
-            Tk::OpenParen => {
-                self.bump();
-                if self.eat(&Tk::CloseParen) {
-                    // `()` — no unit-expression node in this slice yet.
-                    self.err_expected("an expression");
-                    return Expr::new(ExprKind::Err, self.span_from(lo));
-                }
-                let inner = self.parse_expr();
-                self.expect(&Tk::CloseParen);
-                Expr::new(ExprKind::Paren(Box::new(inner)), self.span_from(lo))
-            }
+            Tk::OpenParen => self.parse_paren_or_tuple(),
+            Tk::OpenBracket => self.parse_array(),
             _ => {
                 self.err_expected("an expression");
                 Expr::new(ExprKind::Err, self.span_from(lo))
             }
         }
+    }
+
+    fn parse_paren_or_tuple(&mut self) -> Expr {
+        let lo = self.lo();
+        self.bump(); // `(`
+        if self.eat(&Tk::CloseParen) {
+            return Expr::new(ExprKind::Tuple(Vec::new()), self.span_from(lo)); // unit `()`
+        }
+        let mut elems = Vec::new();
+        let trailing;
+        loop {
+            let before = self.pos;
+            elems.push(self.parse_expr());
+            if self.pos == before {
+                self.bump();
+            }
+            if self.eat(&Tk::Comma) {
+                if self.check(&Tk::CloseParen) {
+                    trailing = true;
+                    break;
+                }
+            } else {
+                trailing = false;
+                break;
+            }
+        }
+        self.expect(&Tk::CloseParen);
+        if elems.len() == 1 && !trailing {
+            match elems.pop() {
+                Some(inner) => Expr::new(ExprKind::Paren(Box::new(inner)), self.span_from(lo)),
+                None => Expr::new(ExprKind::Err, self.span_from(lo)),
+            }
+        } else {
+            Expr::new(ExprKind::Tuple(elems), self.span_from(lo))
+        }
+    }
+
+    fn parse_array(&mut self) -> Expr {
+        let lo = self.lo();
+        self.bump(); // `[`
+        if self.eat(&Tk::CloseBracket) {
+            return Expr::new(ExprKind::Array(Vec::new()), self.span_from(lo));
+        }
+        let first = self.parse_expr();
+        if self.eat(&Tk::Semi) {
+            let count = self.parse_expr();
+            self.expect(&Tk::CloseBracket);
+            return Expr::new(ExprKind::Repeat(Box::new(first), Box::new(count)), self.span_from(lo));
+        }
+        let mut elems = vec![first];
+        while self.eat(&Tk::Comma) {
+            if self.check(&Tk::CloseBracket) {
+                break;
+            }
+            let before = self.pos;
+            elems.push(self.parse_expr());
+            if self.pos == before {
+                self.bump();
+            }
+        }
+        self.expect(&Tk::CloseBracket);
+        Expr::new(ExprKind::Array(elems), self.span_from(lo))
+    }
+
+    fn parse_closure(&mut self, is_move: bool) -> Expr {
+        let lo = self.lo();
+        let inputs = if self.eat(&Tk::OrOr) {
+            Vec::new()
+        } else {
+            self.expect(&Tk::Or);
+            let mut params = Vec::new();
+            while !self.check(&Tk::Or) && !self.at_eof() {
+                let before = self.pos;
+                params.push(self.parse_closure_param());
+                if self.pos == before {
+                    self.bump();
+                }
+                if !self.eat(&Tk::Comma) {
+                    break;
+                }
+            }
+            self.expect(&Tk::Or);
+            params
+        };
+        let output = if self.eat(&Tk::RArrow) { Some(self.parse_type()) } else { None };
+        let body = self.parse_expr();
+        Expr::new(
+            ExprKind::Closure(Box::new(Closure { is_move, inputs, output, body: Box::new(body) })),
+            self.span_from(lo),
+        )
+    }
+
+    fn parse_closure_param(&mut self) -> ClosureParam {
+        let lo = self.lo();
+        // Closure params cannot have top-level or-patterns, so use the no-or pattern parser.
+        let pat = self.parse_pat_no_or();
+        let ty = if self.eat(&Tk::Colon) { Some(self.parse_type()) } else { None };
+        ClosureParam { span: self.span_from(lo), pat, ty }
     }
 
     fn parse_if(&mut self) -> Expr {

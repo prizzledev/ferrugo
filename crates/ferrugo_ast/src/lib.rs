@@ -291,10 +291,37 @@ mod node {
         Cast(Box<Expr>, Box<Type>),
         /// A range `start..end` / `start..=end` (either endpoint may be absent).
         Range(Option<Box<Expr>>, Option<Box<Expr>>, RangeLimits),
+        /// A tuple `(a, b, c)` (and the unit value `()`).
+        Tuple(Vec<Expr>),
+        /// An array literal `[a, b, c]`.
+        Array(Vec<Expr>),
+        /// An array repeat `[elem; count]`.
+        Repeat(Box<Expr>, Box<Expr>),
+        /// The try operator `expr?`.
+        Try(Box<Expr>),
+        /// A closure `|args| body` (optionally `move`).
+        Closure(Box<Closure>),
         /// A parenthesised expression `( e )`, preserved so round-tripping is faithful.
         Paren(Box<Expr>),
         /// An expression the parser could not parse.
         Err,
+    }
+
+    /// A closure expression `move |params| -> ret body`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Closure {
+        pub is_move: bool,
+        pub inputs: Vec<ClosureParam>,
+        pub output: Option<Type>,
+        pub body: Box<Expr>,
+    }
+
+    /// One parameter of a closure: a pattern with an optional type annotation.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct ClosureParam {
+        pub span: Span,
+        pub pat: Pat,
+        pub ty: Option<Type>,
     }
 
     /// One arm of a `match`: `pat if guard => body`.
