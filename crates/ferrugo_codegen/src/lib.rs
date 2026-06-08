@@ -18,8 +18,8 @@ use ferrugo_ast::{
     Arm, AttrStyle, Attribute, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, FieldPat, Fn,
     GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Ident, ImplItem, Item, ItemKind,
     Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, SelfParam, StaticItem, Stmt, StmtKind,
-    StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant, VariantData,
-    Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate, expr_precedence,
+    RangeLimits, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant,
+    VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate, expr_precedence,
 };
 use ferrugo_ast::{PREC_PREFIX, PREC_UNAMBIGUOUS};
 
@@ -836,6 +836,23 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
         ExprKind::Return(value) => emit_keyword_value("return", value.as_deref(), p),
         ExprKind::Break(value) => emit_keyword_value("break", value.as_deref(), p),
         ExprKind::Continue => p.word("continue"),
+        ExprKind::Assign(place, value) => {
+            emit_expr(place, p);
+            p.word(" = ");
+            emit_expr(value, p);
+        }
+        ExprKind::Range(start, end, limits) => {
+            if let Some(start) = start {
+                emit_operand(start, expr_precedence(expr), false, p);
+            }
+            p.word(match limits {
+                RangeLimits::HalfOpen => "..",
+                RangeLimits::Closed => "..=",
+            });
+            if let Some(end) = end {
+                emit_operand(end, expr_precedence(expr), false, p);
+            }
+        }
         ExprKind::Paren(inner) => {
             p.word("(");
             emit_expr(inner, p);

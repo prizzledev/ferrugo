@@ -24,6 +24,12 @@ pub const PREC_UNAMBIGUOUS: u8 = u8::MAX;
 /// operator, looser than postfix calls/field access.
 pub const PREC_PREFIX: u8 = 12;
 
+/// Precedence of a range expression (`a..b`). Looser than every binary operator.
+pub const PREC_RANGE: u8 = 2;
+
+/// Precedence of an assignment (`a = b`). The loosest expression form.
+pub const PREC_ASSIGN: u8 = 1;
+
 impl BinOpKind {
     /// Binding power: higher numbers bind tighter.
     #[must_use]
@@ -96,6 +102,8 @@ pub fn expr_precedence(expr: &Expr) -> u8 {
     match &expr.kind {
         ExprKind::Binary(op, _, _) => op.node.precedence(),
         ExprKind::Unary(_, _) | ExprKind::Ref(_, _) => PREC_PREFIX,
+        ExprKind::Range(_, _, _) => PREC_RANGE,
+        ExprKind::Assign(_, _) => PREC_ASSIGN,
         _ => PREC_UNAMBIGUOUS,
     }
 }

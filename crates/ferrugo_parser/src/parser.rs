@@ -9,9 +9,9 @@ use ferrugo_ast::{
     Arm, AttrStyle, Attribute, BinOp, BinOpKind, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef,
     FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Generics, Ident,
     ImplItem, Item, ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment,
-    SelfParam, StaticItem, Stmt, StmtKind, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UnOpKind,
-    UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause,
-    WherePredicate,
+    RangeLimits, SelfParam, StaticItem, Stmt, StmtKind, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp,
+    UnOpKind, UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind, WhereBounded,
+    WhereClause, WherePredicate,
 };
 use ferrugo_common::{Atom, BytePos, Diagnostic, DiagnosticSink, Edition, ErrorCode, Span, kw};
 use ferrugo_lexer::{Lit as LexLit, LitKind as LexLitKind, Token, TokenKind as Tk};
@@ -1175,9 +1175,53 @@ impl<'a> Parser<'a> {
 
     // ---- expressions (Pratt) ---------------------------------------------------------
 
-    /// Parses an expression with the lowest binding power.
+    /// Parses an expression, lowest precedence first: assignment, then range, then the
+    /// binary-operator Pratt ladder.
     pub fn parse_expr(&mut self) -> Expr {
-        self.parse_expr_bp(0)
+        self.parse_assign()
+    }
+
+    fn parse_assign(&mut self) -> Expr {
+        let lhs = self.parse_range();
+        if self.check(&Tk::Eq) {
+            self.bump();
+            let rhs = self.parse_assign(); // assignment is right-associative
+            let span = lhs.span.to(rhs.span);
+            return Expr::new(ExprKind::Assign(Box::new(lhs), Box::new(rhs)), span);
+        }
+        lhs
+    }
+
+    fn parse_range(&mut self) -> Expr {
+        let lo = self.lo();
+        // A range with no start: `..end` / `..=end` / `..`.
+        if self.check(&Tk::DotDot) || self.check(&Tk::DotDotEq) {
+            let limits = self.bump_range_limits();
+            let end = self.parse_opt_range_end();
+            return Expr::new(ExprKind::Range(None, end, limits), self.span_from(lo));
+        }
+        let start = self.parse_expr_bp(0);
+        if self.check(&Tk::DotDot) || self.check(&Tk::DotDotEq) {
+            let limits = self.bump_range_limits();
+            let end = self.parse_opt_range_end();
+            return Expr::new(ExprKind::Range(Some(Box::new(start)), end, limits), self.span_from(lo));
+        }
+        start
+    }
+
+    fn bump_range_limits(&mut self) -> RangeLimits {
+        let closed = self.check(&Tk::DotDotEq);
+        self.bump();
+        if closed { RangeLimits::Closed } else { RangeLimits::HalfOpen }
+    }
+
+    fn parse_opt_range_end(&mut self) -> Option<Box<Expr>> {
+        // A `{` after `..` is a block (e.g. a loop body), not the range's end.
+        if self.starts_expr() && !self.check(&Tk::OpenBrace) {
+            Some(Box::new(self.parse_expr_bp(0)))
+        } else {
+            None
+        }
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> Expr {

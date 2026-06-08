@@ -204,6 +204,19 @@ mod tests {
     }
 
     #[test]
+    fn assignment_and_range_round_trip() {
+        assert_structural_idempotent("fn f(a: i32) { x = a; }");
+        assert_structural_idempotent("fn f() { obj.field = compute(); }");
+        assert_structural_idempotent("fn f() { arr[i] = 0; }");
+        assert_structural_idempotent("fn f() { let r = 0..10; }");
+        assert_structural_idempotent("fn f() { let r = 0..=n; }");
+        assert_structural_idempotent("fn f(v: V) { for i in 0..len { use_it(i); } }");
+        assert_structural_idempotent("fn f(v: V) -> S { v[a..b] }");
+        assert_structural_idempotent("fn f(v: V) -> S { v[..] }");
+        assert_structural_idempotent("fn f() { x = y = z; }");
+    }
+
+    #[test]
     fn match_expressions_round_trip() {
         assert_structural_idempotent("fn f(x: i32) -> i32 { match x { 0 => 1, 1 => 2, _ => 0 } }");
         assert_structural_idempotent("fn f(o: Opt) -> i32 { match o { Some(x) => x, None => 0 } }");

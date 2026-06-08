@@ -156,6 +156,13 @@ mod node {
         Neg,
     }
 
+    /// Whether a range is `..` (half-open) or `..=` (inclusive).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum RangeLimits {
+        HalfOpen,
+        Closed,
+    }
+
     // ---- Types -----------------------------------------------------------------------
 
     /// A type expression.
@@ -276,6 +283,10 @@ mod node {
         Break(Option<Box<Expr>>),
         /// `continue`.
         Continue,
+        /// An assignment `place = value`.
+        Assign(Box<Expr>, Box<Expr>),
+        /// A range `start..end` / `start..=end` (either endpoint may be absent).
+        Range(Option<Box<Expr>>, Option<Box<Expr>>, RangeLimits),
         /// A parenthesised expression `( e )`, preserved so round-tripping is faithful.
         Paren(Box<Expr>),
         /// An expression the parser could not parse.
