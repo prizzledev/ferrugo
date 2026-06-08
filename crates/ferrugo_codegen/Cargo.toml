@@ -1,0 +1,17 @@
+[package]
+name = "ferrugo_codegen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A pretty-printer emitting valid, minimally-parenthesised Rust from the ferrugo AST."
+
+[dependencies]
+ferrugo_ast.workspace = true
+
+[dev-dependencies]
+ferrugo_common.workspace = true
+
+[lints]
+workspace = true

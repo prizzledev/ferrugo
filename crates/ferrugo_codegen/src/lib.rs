@@ -1,0 +1,464 @@
+//! # ferrugo_codegen
+//!
+//! Emits valid, formatted Rust from the [`ferrugo_ast`] AST. Parenthesisation is driven by
+//! the precedence tables in `ferrugo_ast`, so the printer inserts the *minimum* parentheses
+//! needed to preserve the tree's structure — re-parsing the output yields the same AST.
+//!
+//! ```
+//! use ferrugo_common::{DUMMY_SP, Atom};
+//! use ferrugo_ast::{Expr, ExprKind, Lit, LitKind};
+//! let one = Expr::new(ExprKind::Lit(Lit { span: DUMMY_SP, kind: LitKind::Int, symbol: Atom::new("1"), suffix: None }), DUMMY_SP);
+//! assert_eq!(ferrugo_codegen::to_string(&one, &Default::default()), "1");
+//! ```
+//!
+//! This slice uses a direct recursive emitter. The width-aware Oppen/Wadler engine,
+//! comment reattachment, and source maps arrive in the codegen-completeness phase.
+
+use ferrugo_ast::{
+    AttrStyle, Attribute, Block, Crate, Expr, ExprKind, Fn, Ident, Item, ItemKind, Lit, LitKind, Local, Param,
+    Pat, PatKind, Path, Stmt, StmtKind, Type, TypeKind, UnOp, Visibility, VisibilityKind, expr_precedence,
+};
+use ferrugo_ast::{PREC_PREFIX, PREC_UNAMBIGUOUS};
+
+/// Printing configuration.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// Spaces per indentation level.
+    pub indent: usize,
+    /// Target maximum line width (advisory until the width-aware engine lands).
+    pub max_width: usize,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config { indent: 4, max_width: 100 }
+    }
+}
+
+/// The result of emitting a node.
+#[derive(Clone, Debug)]
+pub struct EmitOutput {
+    pub code: String,
+}
+
+/// A growable output buffer that tracks indentation.
+#[derive(Debug)]
+pub struct Printer {
+    out: String,
+    indent: usize,
+    config: Config,
+}
+
+impl Printer {
+    /// Creates a printer with the given configuration.
+    #[must_use]
+    pub fn new(config: Config) -> Printer {
+        Printer { out: String::new(), indent: 0, config }
+    }
+
+    /// Appends a string verbatim.
+    pub fn word(&mut self, s: &str) {
+        self.out.push_str(s);
+    }
+
+    fn newline(&mut self) {
+        self.out.push('\n');
+        for _ in 0..self.indent * self.config.indent {
+            self.out.push(' ');
+        }
+    }
+
+    /// Consumes the printer, returning the accumulated output.
+    #[must_use]
+    pub fn finish(self) -> String {
+        self.out
+    }
+}
+
+/// A node that can be pretty-printed.
+pub trait Emit {
+    /// Writes this node to `printer`.
+    fn emit(&self, printer: &mut Printer);
+}
+
+macro_rules! impl_emit {
+    ($($ty:ty => $f:ident),* $(,)?) => {
+        $(impl Emit for $ty {
+            fn emit(&self, printer: &mut Printer) { $f(self, printer); }
+        })*
+    };
+}
+
+impl_emit! {
+    Crate => emit_crate,
+    Item => emit_item,
+    Expr => emit_expr,
+    Stmt => emit_stmt,
+    Block => emit_block,
+    Type => emit_type,
+    Pat => emit_pat,
+    Path => emit_path,
+    Ident => emit_ident,
+}
+
+/// Emits any node to a fresh `String`.
+#[must_use]
+pub fn to_string<T: Emit>(node: &T, config: &Config) -> String {
+    let mut printer = Printer::new(*config);
+    node.emit(&mut printer);
+    printer.finish()
+}
+
+/// Emits a whole crate, returning the formatted source.
+#[must_use]
+pub fn emit_file(krate: &Crate, config: &Config) -> EmitOutput {
+    EmitOutput { code: to_string(krate, config) }
+}
+
+fn emit_crate(krate: &Crate, p: &mut Printer) {
+    for attr in &krate.attrs {
+        emit_attr(attr, p);
+        p.newline();
+    }
+    for (i, item) in krate.items.iter().enumerate() {
+        if i > 0 {
+            p.word("\n");
+            p.newline();
+        }
+        emit_item(item, p);
+    }
+    p.word("\n");
+}
+
+fn emit_item(item: &Item, p: &mut Printer) {
+    for attr in &item.attrs {
+        emit_attr(attr, p);
+        p.newline();
+    }
+    emit_visibility(&item.vis, p);
+    match &item.kind {
+        ItemKind::Fn(f) => emit_fn(f, p),
+        ItemKind::Err => p.word("/* error */"),
+    }
+}
+
+fn emit_visibility(vis: &Visibility, p: &mut Printer) {
+    match vis.kind {
+        VisibilityKind::Public => p.word("pub "),
+        VisibilityKind::Inherited => {}
+    }
+}
+
+fn emit_attr(attr: &Attribute, p: &mut Printer) {
+    match attr.style {
+        AttrStyle::Outer => p.word("#["),
+        AttrStyle::Inner => p.word("#!["),
+    }
+    emit_path(&attr.path, p);
+    p.word("]");
+}
+
+fn emit_fn(f: &Fn, p: &mut Printer) {
+    p.word("fn ");
+    emit_ident(&f.ident, p);
+    p.word("(");
+    for (i, param) in f.inputs.iter().enumerate() {
+        if i > 0 {
+            p.word(", ");
+        }
+        emit_param(param, p);
+    }
+    p.word(")");
+    if let Some(output) = &f.output {
+        p.word(" -> ");
+        emit_type(output, p);
+    }
+    match &f.body {
+        Some(body) => {
+            p.word(" ");
+            emit_block(body, p);
+        }
+        None => p.word(";"),
+    }
+}
+
+fn emit_param(param: &Param, p: &mut Printer) {
+    emit_pat(&param.pat, p);
+    p.word(": ");
+    emit_type(&param.ty, p);
+}
+
+fn emit_block(block: &Block, p: &mut Printer) {
+    if block.stmts.is_empty() {
+        p.word("{}");
+        return;
+    }
+    p.word("{");
+    p.indent += 1;
+    for stmt in &block.stmts {
+        p.newline();
+        emit_stmt(stmt, p);
+    }
+    p.indent -= 1;
+    p.newline();
+    p.word("}");
+}
+
+fn emit_stmt(stmt: &Stmt, p: &mut Printer) {
+    match &stmt.kind {
+        StmtKind::Local(local) => emit_local(local, p),
+        StmtKind::Item(item) => emit_item(item, p),
+        StmtKind::Expr(expr) => emit_expr(expr, p),
+        StmtKind::Semi(expr) => {
+            emit_expr(expr, p);
+            p.word(";");
+        }
+        StmtKind::Empty => p.word(";"),
+    }
+}
+
+fn emit_local(local: &Local, p: &mut Printer) {
+    p.word("let ");
+    emit_pat(&local.pat, p);
+    if let Some(ty) = &local.ty {
+        p.word(": ");
+        emit_type(ty, p);
+    }
+    if let Some(init) = &local.init {
+        p.word(" = ");
+        emit_expr(init, p);
+    }
+    p.word(";");
+}
+
+fn emit_pat(pat: &Pat, p: &mut Printer) {
+    match &pat.kind {
+        PatKind::Ident(ident) => emit_ident(ident, p),
+        PatKind::Wild | PatKind::Err => p.word("_"),
+    }
+}
+
+fn emit_type(ty: &Type, p: &mut Printer) {
+    match &ty.kind {
+        TypeKind::Path(path) => emit_path(path, p),
+        TypeKind::Tuple(elems) => {
+            p.word("(");
+            for (i, elem) in elems.iter().enumerate() {
+                if i > 0 {
+                    p.word(", ");
+                }
+                emit_type(elem, p);
+            }
+            // A one-element tuple needs a trailing comma to stay a tuple.
+            if elems.len() == 1 {
+                p.word(",");
+            }
+            p.word(")");
+        }
+        TypeKind::Infer | TypeKind::Err => p.word("_"),
+        TypeKind::Never => p.word("!"),
+    }
+}
+
+fn emit_path(path: &Path, p: &mut Printer) {
+    for (i, segment) in path.segments.iter().enumerate() {
+        if i > 0 {
+            p.word("::");
+        }
+        emit_ident(&segment.ident, p);
+    }
+}
+
+fn emit_ident(ident: &Ident, p: &mut Printer) {
+    if ident.is_raw {
+        p.word("r#");
+    }
+    p.word(ident.name.as_str());
+}
+
+fn emit_expr(expr: &Expr, p: &mut Printer) {
+    match &expr.kind {
+        ExprKind::Lit(lit) => emit_lit(lit, p),
+        ExprKind::Path(path) => emit_path(path, p),
+        ExprKind::Binary(op, lhs, rhs) => {
+            let prec = op.node.precedence();
+            emit_operand(lhs, prec, false, p);
+            p.word(" ");
+            p.word(op.node.as_str());
+            p.word(" ");
+            emit_operand(rhs, prec, true, p);
+        }
+        ExprKind::Unary(op, operand) => emit_unary(op, operand, p),
+        ExprKind::Call(callee, args) => {
+            emit_callee(callee, p);
+            p.word("(");
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    p.word(", ");
+                }
+                emit_expr(arg, p);
+            }
+            p.word(")");
+        }
+        ExprKind::Paren(inner) => {
+            p.word("(");
+            emit_expr(inner, p);
+            p.word(")");
+        }
+        ExprKind::Err => p.word("/* error */"),
+    }
+}
+
+fn emit_unary(op: &UnOp, operand: &Expr, p: &mut Printer) {
+    p.word(op.node.as_str());
+    if expr_precedence(operand) < PREC_PREFIX {
+        p.word("(");
+        emit_expr(operand, p);
+        p.word(")");
+    } else {
+        emit_expr(operand, p);
+    }
+}
+
+/// Emits a binary operand, parenthesising only when precedence requires it. For a
+/// left-associative operator the left child needs parens when it binds *looser* than the
+/// parent; the right child also needs them at *equal* precedence.
+fn emit_operand(child: &Expr, parent_prec: u8, is_right: bool, p: &mut Printer) {
+    let child_prec = expr_precedence(child);
+    let needs_parens = if is_right { child_prec <= parent_prec } else { child_prec < parent_prec };
+    if needs_parens {
+        p.word("(");
+        emit_expr(child, p);
+        p.word(")");
+    } else {
+        emit_expr(child, p);
+    }
+}
+
+fn emit_callee(callee: &Expr, p: &mut Printer) {
+    // A call binds tighter than any operator, so a non-atomic callee needs parens.
+    if expr_precedence(callee) < PREC_UNAMBIGUOUS {
+        p.word("(");
+        emit_expr(callee, p);
+        p.word(")");
+    } else {
+        emit_expr(callee, p);
+    }
+}
+
+fn emit_lit(lit: &Lit, p: &mut Printer) {
+    let symbol = lit.symbol.as_str();
+    match lit.kind {
+        LitKind::Int | LitKind::Float | LitKind::Bool | LitKind::Err => p.word(symbol),
+        LitKind::Str => {
+            p.word("\"");
+            p.word(symbol);
+            p.word("\"");
+        }
+        LitKind::Char => {
+            p.word("'");
+            p.word(symbol);
+            p.word("'");
+        }
+        LitKind::Byte => {
+            p.word("b'");
+            p.word(symbol);
+            p.word("'");
+        }
+        LitKind::ByteStr => {
+            p.word("b\"");
+            p.word(symbol);
+            p.word("\"");
+        }
+        LitKind::CStr => {
+            p.word("c\"");
+            p.word(symbol);
+            p.word("\"");
+        }
+    }
+    if let Some(suffix) = lit.suffix {
+        p.word(suffix.as_str());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrugo_common::{Atom, DUMMY_SP, Span};
+
+    fn cfg() -> Config {
+        Config::default()
+    }
+
+    fn int(n: &str) -> Expr {
+        Expr::new(
+            ExprKind::Lit(Lit { span: DUMMY_SP, kind: LitKind::Int, symbol: Atom::new(n), suffix: None }),
+            DUMMY_SP,
+        )
+    }
+
+    fn bin(op: ferrugo_ast::BinOpKind, l: Expr, r: Expr) -> Expr {
+        Expr::new(
+            ExprKind::Binary(ferrugo_ast::BinOp { node: op, span: DUMMY_SP }, Box::new(l), Box::new(r)),
+            DUMMY_SP,
+        )
+    }
+
+    #[test]
+    fn minimal_parens_for_precedence() {
+        use ferrugo_ast::BinOpKind::{Add, Mul};
+        // 1 + 2 * 3 needs no parens.
+        let e = bin(Add, int("1"), bin(Mul, int("2"), int("3")));
+        assert_eq!(to_string(&e, &cfg()), "1 + 2 * 3");
+        // (1 + 2) * 3 does need them.
+        let e = bin(Mul, bin(Add, int("1"), int("2")), int("3"));
+        assert_eq!(to_string(&e, &cfg()), "(1 + 2) * 3");
+    }
+
+    #[test]
+    fn right_associative_grouping_is_parenthesised() {
+        use ferrugo_ast::BinOpKind::Sub;
+        // 1 - (2 - 3): the right subtraction needs parens under left-associative `-`.
+        let e = bin(Sub, int("1"), bin(Sub, int("2"), int("3")));
+        assert_eq!(to_string(&e, &cfg()), "1 - (2 - 3)");
+        // (1 - 2) - 3 prints without parens.
+        let e = bin(Sub, bin(Sub, int("1"), int("2")), int("3"));
+        assert_eq!(to_string(&e, &cfg()), "1 - 2 - 3");
+    }
+
+    #[test]
+    fn emits_a_function() {
+        // codegen does not depend on the parser, so the AST is hand-built here.
+        let out = emit_file(&hand_built_add(), &cfg()).code;
+        assert!(out.contains("fn add(a: i32, b: i32) -> i32 {"), "{out}");
+        assert!(out.contains("a + b"), "{out}");
+    }
+
+    fn hand_built_add() -> Crate {
+        use ferrugo_ast::{BinOpKind, Fn};
+        let mk_ident = |s: &str| Ident::from_str(s, DUMMY_SP);
+        let i32_ty = Type { span: DUMMY_SP, kind: TypeKind::Path(Path::from_ident(mk_ident("i32"))) };
+        let param = |name: &str| Param {
+            span: DUMMY_SP,
+            pat: Pat { span: DUMMY_SP, kind: PatKind::Ident(mk_ident(name)) },
+            ty: i32_ty.clone(),
+        };
+        let body_expr = bin(
+            BinOpKind::Add,
+            Expr::new(ExprKind::Path(Path::from_ident(mk_ident("a"))), DUMMY_SP),
+            Expr::new(ExprKind::Path(Path::from_ident(mk_ident("b"))), DUMMY_SP),
+        );
+        let block = Block { span: DUMMY_SP, stmts: vec![Stmt { span: DUMMY_SP, kind: StmtKind::Expr(Box::new(body_expr)) }] };
+        let f = Fn { ident: mk_ident("add"), inputs: vec![param("a"), param("b")], output: Some(i32_ty), body: Some(block) };
+        Crate {
+            span: Span::new(ferrugo_common::BytePos(0), ferrugo_common::BytePos(0)),
+            attrs: Vec::new(),
+            items: vec![Item {
+                span: DUMMY_SP,
+                attrs: Vec::new(),
+                vis: Visibility::default(),
+                kind: ItemKind::Fn(Box::new(f)),
+            }],
+        }
+    }
+}
