@@ -1,0 +1,15 @@
+[package]
+name = "ferrugo_lexer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A from-scratch tokenizer for Rust source, producing tokens and a comment side-table for the ferrugo toolchain."
+
+[dependencies]
+ferrugo_common.workspace = true
+unicode-ident.workspace = true
+
+[lints]
+workspace = true

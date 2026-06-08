@@ -5,6 +5,7 @@ members = [
     "crates/ferrugo_visit_macros",
     "crates/ferrugo_ast",
     "crates/ferrugo_visit",
+    "crates/ferrugo_lexer",
 ]
 
 [workspace.package]
@@ -22,6 +23,7 @@ ferrugo_common = { version = "0.1.0", path = "crates/ferrugo_common" }
 ferrugo_visit_macros = { version = "0.1.0", path = "crates/ferrugo_visit_macros" }
 ferrugo_ast = { version = "0.1.0", path = "crates/ferrugo_ast" }
 ferrugo_visit = { version = "0.1.0", path = "crates/ferrugo_visit" }
+ferrugo_lexer = { version = "0.1.0", path = "crates/ferrugo_lexer" }
 
 # Build-time-only dependencies for the visitor-generator proc-macro. Per the
 # from-scratch ruling these are allowed in ferrugo_visit_macros (which parses
