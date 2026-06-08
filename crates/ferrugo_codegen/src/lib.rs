@@ -16,10 +16,10 @@
 
 use ferrugo_ast::{
     AttrStyle, Attribute, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn, GenericArg,
-    GenericArgs, GenericBound, GenericParam, GenericParamKind, Ident, Item, ItemKind, Lifetime, Lit, LitKind,
-    Local, ModItem, Param, Pat, PatKind, Path, StaticItem, Stmt, StmtKind, StructDef, Type, TypeAlias,
-    TypeKind, UnOp, UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind, WhereBounded,
-    WhereClause, WherePredicate, expr_precedence,
+    GenericArgs, GenericBound, GenericParam, GenericParamKind, Ident, ImplItem, Item, ItemKind, Lifetime, Lit,
+    LitKind, Local, ModItem, Param, Pat, PatKind, Path, SelfParam, StaticItem, Stmt, StmtKind, StructDef,
+    TraitItem, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant, VariantData, Visibility,
+    VisibilityKind, WhereBounded, WhereClause, WherePredicate, expr_precedence,
 };
 use ferrugo_ast::{PREC_PREFIX, PREC_UNAMBIGUOUS};
 
@@ -152,8 +152,70 @@ fn emit_item(item: &Item, p: &mut Printer) {
             p.word(";");
         }
         ItemKind::Mod(m) => emit_mod(m, p),
+        ItemKind::Impl(i) => emit_impl(i, p),
+        ItemKind::Trait(t) => emit_trait(t, p),
         ItemKind::Err => p.word("/* error */"),
     }
+}
+
+fn emit_impl(i: &ImplItem, p: &mut Printer) {
+    p.word("impl");
+    emit_generic_params(&i.generics.params, p);
+    p.word(" ");
+    if let Some(trait_) = &i.trait_ {
+        emit_type(trait_, p);
+        p.word(" for ");
+    }
+    emit_type(&i.self_ty, p);
+    emit_where(i.generics.where_clause.as_ref(), p);
+    emit_braced_items(&i.items, p);
+}
+
+fn emit_trait(t: &TraitItem, p: &mut Printer) {
+    p.word("trait ");
+    emit_ident(&t.ident, p);
+    emit_generic_params(&t.generics.params, p);
+    if !t.bounds.is_empty() {
+        p.word(": ");
+        emit_bounds(&t.bounds, p);
+    }
+    emit_where(t.generics.where_clause.as_ref(), p);
+    emit_braced_items(&t.items, p);
+}
+
+/// Emits a brace-delimited item list (the body of a module, `impl`, or `trait`), one item
+/// per line with a blank line between them.
+fn emit_braced_items(items: &[Item], p: &mut Printer) {
+    if items.is_empty() {
+        p.word(" {}");
+        return;
+    }
+    p.word(" {");
+    p.indent += 1;
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            p.word("\n");
+        }
+        p.newline();
+        emit_item(item, p);
+    }
+    p.indent -= 1;
+    p.newline();
+    p.word("}");
+}
+
+fn emit_self_param(recv: &SelfParam, p: &mut Printer) {
+    if let Some(lifetime) = &recv.reference {
+        p.word("&");
+        if let Some(lt) = lifetime {
+            emit_lifetime(lt, p);
+            p.word(" ");
+        }
+    }
+    if recv.is_mut {
+        p.word("mut ");
+    }
+    p.word("self");
 }
 
 fn emit_struct(s: &StructDef, p: &mut Printer) {
@@ -296,21 +358,7 @@ fn emit_mod(m: &ModItem, p: &mut Printer) {
     emit_ident(&m.ident, p);
     match &m.items {
         None => p.word(";"),
-        Some(items) if items.is_empty() => p.word(" {}"),
-        Some(items) => {
-            p.word(" {");
-            p.indent += 1;
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    p.word("\n");
-                }
-                p.newline();
-                emit_item(item, p);
-            }
-            p.indent -= 1;
-            p.newline();
-            p.word("}");
-        }
+        Some(items) => emit_braced_items(items, p),
     }
 }
 
@@ -367,10 +415,16 @@ fn emit_fn(f: &Fn, p: &mut Printer) {
     emit_ident(&f.ident, p);
     emit_generic_params(&f.generics.params, p);
     p.word("(");
-    for (i, param) in f.inputs.iter().enumerate() {
-        if i > 0 {
+    let mut first = true;
+    if let Some(recv) = &f.receiver {
+        emit_self_param(recv, p);
+        first = false;
+    }
+    for param in &f.inputs {
+        if !first {
             p.word(", ");
         }
+        first = false;
         emit_param(param, p);
     }
     p.word(")");
@@ -855,6 +909,7 @@ mod tests {
         let f = Fn {
             ident: mk_ident("add"),
             generics: ferrugo_ast::Generics::default(),
+            receiver: None,
             inputs: vec![param("a"), param("b")],
             output: Some(i32_ty),
             body: Some(block),

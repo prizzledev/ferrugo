@@ -7,10 +7,10 @@
 
 use ferrugo_ast::{
     AttrStyle, Attribute, BinOp, BinOpKind, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn,
-    GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Generics, Ident, Item, ItemKind,
-    Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment, StaticItem, Stmt,
-    StmtKind, StructDef, Type, TypeAlias, TypeKind, UnOp, UnOpKind, UseTree, UseTreeKind, Variant,
-    VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate,
+    GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Generics, Ident, ImplItem, Item,
+    ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment, SelfParam,
+    StaticItem, Stmt, StmtKind, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UnOpKind, UseTree,
+    UseTreeKind, Variant, VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate,
 };
 use ferrugo_common::{Atom, BytePos, Diagnostic, DiagnosticSink, Edition, ErrorCode, Span, kw};
 use ferrugo_lexer::{Lit as LexLit, LitKind as LexLitKind, Token, TokenKind as Tk};
@@ -235,6 +235,10 @@ impl<'a> Parser<'a> {
             ItemKind::Use(Box::new(self.parse_use()))
         } else if self.at_keyword(*kw::MOD) {
             ItemKind::Mod(Box::new(self.parse_mod()))
+        } else if self.at_keyword(*kw::IMPL) {
+            ItemKind::Impl(Box::new(self.parse_impl()))
+        } else if self.at_keyword(*kw::TRAIT) {
+            ItemKind::Trait(Box::new(self.parse_trait()))
         } else {
             self.err_expected("an item");
             self.recover_to_item();
@@ -349,9 +353,83 @@ impl<'a> Parser<'a> {
     }
 
     fn at_item_start(&self) -> bool {
-        [*kw::FN, *kw::STRUCT, *kw::ENUM, *kw::TYPE, *kw::CONST, *kw::STATIC, *kw::USE, *kw::MOD, *kw::PUB]
-            .iter()
-            .any(|&k| self.at_keyword(k))
+        [
+            *kw::FN, *kw::STRUCT, *kw::ENUM, *kw::TYPE, *kw::CONST, *kw::STATIC, *kw::USE, *kw::MOD,
+            *kw::IMPL, *kw::TRAIT, *kw::PUB,
+        ]
+        .iter()
+        .any(|&k| self.at_keyword(k))
+    }
+
+    fn parse_impl(&mut self) -> ImplItem {
+        self.eat_keyword(*kw::IMPL);
+        let mut generics = self.parse_generics();
+        let first_ty = self.parse_type();
+        let (trait_, self_ty) = if self.eat_keyword(*kw::FOR) {
+            // `impl Trait for Type` — the first type was the trait reference.
+            (Some(first_ty), self.parse_type())
+        } else {
+            (None, first_ty)
+        };
+        generics.where_clause = self.parse_opt_where();
+        let items = self.parse_braced_items();
+        ImplItem { generics, trait_, self_ty, items }
+    }
+
+    fn parse_trait(&mut self) -> TraitItem {
+        self.eat_keyword(*kw::TRAIT);
+        let ident = self.parse_ident();
+        let mut generics = self.parse_generics();
+        let bounds = if self.eat(&Tk::Colon) { self.parse_bounds() } else { Vec::new() };
+        generics.where_clause = self.parse_opt_where();
+        let items = self.parse_braced_items();
+        TraitItem { ident, generics, bounds, items }
+    }
+
+    fn parse_braced_items(&mut self) -> Vec<Item> {
+        self.expect(&Tk::OpenBrace);
+        let mut items = Vec::new();
+        while !self.check(&Tk::CloseBrace) && !self.at_eof() {
+            let before = self.pos;
+            items.push(self.parse_item());
+            if self.pos == before {
+                self.bump();
+            }
+        }
+        self.expect(&Tk::CloseBrace);
+        items
+    }
+
+    /// Parses an optional method `self` receiver at the start of a parameter list.
+    fn parse_opt_receiver(&mut self) -> Option<SelfParam> {
+        let lo = self.lo();
+        if self.at_keyword(*kw::SELF_VALUE) {
+            self.bump();
+            return Some(SelfParam { span: self.span_from(lo), reference: None, is_mut: false });
+        }
+        if self.at_keyword(*kw::MUT) && matches!(self.peek_kind(1), Tk::Ident(a) if a == *kw::SELF_VALUE) {
+            self.bump(); // mut
+            self.bump(); // self
+            return Some(SelfParam { span: self.span_from(lo), reference: None, is_mut: true });
+        }
+        if self.check(&Tk::And) {
+            // `&self`, `&mut self`, `&'a self`, `&'a mut self`: look past the lifetime/mut.
+            let mut n = 1;
+            if matches!(self.peek_kind(n), Tk::Lifetime(_)) {
+                n += 1;
+            }
+            if matches!(self.peek_kind(n), Tk::Ident(a) if a == *kw::MUT) {
+                n += 1;
+            }
+            if matches!(self.peek_kind(n), Tk::Ident(a) if a == *kw::SELF_VALUE) {
+                self.bump(); // &
+                let lifetime = self.parse_opt_lifetime();
+                let is_mut = self.eat_keyword(*kw::MUT);
+                self.eat_keyword(*kw::SELF_VALUE);
+                return Some(SelfParam { span: self.span_from(lo), reference: Some(lifetime), is_mut });
+            }
+        }
+        None
     }
 
     fn parse_struct(&mut self) -> StructDef {
@@ -563,6 +641,10 @@ impl<'a> Parser<'a> {
         let ident = self.parse_ident();
         let mut generics = self.parse_generics();
         self.expect(&Tk::OpenParen);
+        let receiver = self.parse_opt_receiver();
+        if receiver.is_some() {
+            self.eat(&Tk::Comma);
+        }
         let mut inputs = Vec::new();
         while !self.check(&Tk::CloseParen) && !self.at_eof() {
             let before = self.pos;
@@ -583,7 +665,7 @@ impl<'a> Parser<'a> {
             self.eat(&Tk::Semi);
             None
         };
-        Fn { ident, generics, inputs, output, body }
+        Fn { ident, generics, receiver, inputs, output, body }
     }
 
     fn parse_param(&mut self) -> Param {

@@ -322,19 +322,53 @@ mod node {
         Static(Box<StaticItem>),
         Use(Box<UseTree>),
         Mod(Box<ModItem>),
+        Impl(Box<ImplItem>),
+        Trait(Box<TraitItem>),
         /// An item the parser could not parse.
         Err,
     }
 
-    /// A free function `fn name(params) -> ret { body }`.
+    /// An `impl` block: inherent (`impl T { .. }`) or trait (`impl Tr for T { .. }`).
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct ImplItem {
+        pub generics: Generics,
+        /// The implemented trait, for a trait impl.
+        pub trait_: Option<Type>,
+        pub self_ty: Type,
+        pub items: Vec<Item>,
+    }
+
+    /// A `trait` definition.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct TraitItem {
+        pub ident: Ident,
+        pub generics: Generics,
+        /// Supertrait bounds, as in `trait Foo: Bar + Baz`.
+        pub bounds: Vec<GenericBound>,
+        pub items: Vec<Item>,
+    }
+
+    /// A function `fn name(params) -> ret { body }`, free or as a method.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct Fn {
         pub ident: Ident,
         pub generics: Generics,
+        /// The `self` receiver, for methods.
+        pub receiver: Option<SelfParam>,
         pub inputs: Vec<Param>,
         pub output: Option<Type>,
         /// `None` for a function with no body (e.g. a trait method declaration).
         pub body: Option<Block>,
+    }
+
+    /// A method's `self` receiver: `self`, `mut self`, `&self`, `&mut self`, `&'a self`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct SelfParam {
+        pub span: Span,
+        /// `Some(lifetime?)` for a by-reference receiver (`&self` / `&'a self`); `None` for
+        /// a by-value receiver (`self`).
+        pub reference: Option<Option<Lifetime>>,
+        pub is_mut: bool,
     }
 
     /// Generic parameters and an optional where-clause, as on `fn f<T>() where T: Bound`.

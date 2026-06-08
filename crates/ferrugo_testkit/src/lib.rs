@@ -204,6 +204,27 @@ mod tests {
     }
 
     #[test]
+    fn impl_blocks_and_methods_round_trip() {
+        assert_structural_idempotent("impl Point { fn new() -> Point { make() } }");
+        assert_structural_idempotent("impl Point { fn x(&self) -> i32 { self.x } fn set(&mut self, v: i32) {} }");
+        assert_structural_idempotent("impl Display for Point { fn fmt(&self) {} }");
+        assert_structural_idempotent("impl<T> Wrapper<T> { fn get(self) -> T { self.value } }");
+    }
+
+    #[test]
+    fn traits_round_trip() {
+        assert_structural_idempotent("trait Shape { fn area(&self) -> i32; fn name(&self) -> i32 { 0 } }");
+        assert_structural_idempotent("trait Ordered: Eq + Ord {}");
+        assert_structural_idempotent("trait Container<T> where T: Clone { fn first(&self) -> T; }");
+    }
+
+    #[test]
+    fn self_receiver_forms_round_trip() {
+        assert_structural_idempotent("impl S { fn a(self) {} fn b(&self) {} fn c(&mut self) {} fn d(mut self) {} }");
+        assert_structural_idempotent("impl S { fn e(&'a self) {} }");
+    }
+
+    #[test]
     fn use_and_mod_round_trip() {
         assert_structural_idempotent("use std::collections::HashMap;");
         assert_structural_idempotent("use std::fmt as formatting;");
