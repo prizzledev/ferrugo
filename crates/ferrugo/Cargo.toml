@@ -1,0 +1,22 @@
+[package]
+name = "ferrugo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A from-scratch, swc-style toolchain for parsing, transforming, and generating Rust source code. One dependency for the whole pipeline."
+
+[dependencies]
+ferrugo_common.workspace = true
+ferrugo_ast.workspace = true
+ferrugo_visit.workspace = true
+ferrugo_lexer.workspace = true
+ferrugo_parser.workspace = true
+ferrugo_codegen.workspace = true
+
+[dev-dependencies]
+ferrugo_testkit.workspace = true
+
+[lints]
+workspace = true

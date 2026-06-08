@@ -1,0 +1,18 @@
+[package]
+name = "ferrugo_testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Test helpers (round-trip, structural idempotence, no-panic assertions) for the ferrugo toolchain."
+publish = false
+
+[dependencies]
+ferrugo_common.workspace = true
+ferrugo_ast.workspace = true
+ferrugo_parser.workspace = true
+ferrugo_codegen.workspace = true
+
+[lints]
+workspace = true

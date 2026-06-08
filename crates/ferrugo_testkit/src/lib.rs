@@ -1,0 +1,101 @@
+//! # ferrugo_testkit
+//!
+//! Verification helpers shared across the workspace's tests. The centrepiece is the
+//! **round-trip** property: parsing source, pretty-printing the AST, and re-parsing must
+//! yield a *structurally identical* AST. Because spans compare constant-equal, AST
+//! equality (`==`) is already structural, which makes this check cheap and precise.
+//!
+//! This crate is `publish = false` — it is test-only infrastructure.
+
+use ferrugo_ast::Crate;
+use ferrugo_codegen::{Config, emit_file};
+use ferrugo_common::Edition;
+use ferrugo_parser::parse_file;
+
+/// The default edition used by the assertion helpers.
+pub const EDITION: Edition = Edition::Edition2024;
+
+/// The three stages of a round trip: the original AST, the printed source, and the AST
+/// recovered by re-parsing that source.
+#[derive(Debug)]
+pub struct RoundTrip {
+    pub original: Crate,
+    pub printed: String,
+    pub reparsed: Crate,
+}
+
+/// Parses `src`, pretty-prints it, and re-parses the output.
+///
+/// # Panics
+///
+/// Panics if either parse produces an error diagnostic — round-trip only makes sense for
+/// inputs that parse cleanly.
+#[must_use]
+pub fn round_trip(src: &str, edition: Edition) -> RoundTrip {
+    let first = parse_file(src, edition);
+    assert!(!first.has_errors(), "input did not parse cleanly:\n{src}\n{:#?}", first.diagnostics);
+
+    let printed = emit_file(&first.node, &Config::default()).code;
+
+    let second = parse_file(&printed, edition);
+    assert!(
+        !second.has_errors(),
+        "pretty-printed output did not parse cleanly:\n--- printed ---\n{printed}\n--- diagnostics ---\n{:#?}",
+        second.diagnostics
+    );
+
+    RoundTrip { original: first.node, printed, reparsed: second.node }
+}
+
+/// Asserts that `src` round-trips structurally: `parse → print → parse` preserves the AST.
+///
+/// # Panics
+///
+/// Panics if the input fails to parse, the printed output fails to parse, or the two ASTs
+/// differ structurally.
+pub fn assert_structural_idempotent(src: &str) {
+    let rt = round_trip(src, EDITION);
+    assert!(
+        rt.original == rt.reparsed,
+        "round-trip changed the AST.\n--- input ---\n{src}\n--- printed ---\n{}\n--- original ---\n{:#?}\n--- reparsed ---\n{:#?}",
+        rt.printed,
+        rt.original,
+        rt.reparsed
+    );
+}
+
+/// Asserts that parsing and re-printing `src` never panics, returning the number of
+/// diagnostics produced on the initial parse. Intended for fuzz-style and corpus inputs
+/// that may be malformed.
+pub fn assert_no_panic(src: &str) -> usize {
+    let parsed = parse_file(src, EDITION);
+    let printed = emit_file(&parsed.node, &Config::default()).code;
+    // Re-parsing the printed output must also not panic.
+    let _ = parse_file(&printed, EDITION);
+    parsed.diagnostics.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simple_inputs_round_trip() {
+        assert_structural_idempotent("fn answer() -> i32 { 42 }");
+        assert_structural_idempotent("fn f(a: i32, b: i32) -> i32 { a + b * 2 - 1 }");
+        assert_structural_idempotent("fn g() { let x = h(1, 2); k(x); }");
+    }
+
+    #[test]
+    fn precedence_round_trips_without_drift() {
+        // If the parser and printer disagreed on precedence, this would change shape.
+        assert_structural_idempotent("fn m() -> i32 { 1 - 2 - 3 + 4 * 5 }");
+        assert_structural_idempotent("fn m() -> i32 { (1 - 2) - (3 + 4) }");
+    }
+
+    #[test]
+    fn malformed_input_does_not_panic() {
+        let n = assert_no_panic("fn ( { ) } broken +++");
+        assert!(n > 0, "malformed input should report diagnostics");
+    }
+}
