@@ -448,6 +448,34 @@ fn emit_type(ty: &Type, p: &mut Printer) {
             }
             p.word(")");
         }
+        TypeKind::Ref(lifetime, is_mut, inner) => {
+            p.word("&");
+            if let Some(lt) = lifetime {
+                p.word("'");
+                p.word(lt.ident.name.as_str());
+                p.word(" ");
+            }
+            if *is_mut {
+                p.word("mut ");
+            }
+            emit_type(inner, p);
+        }
+        TypeKind::Ptr(is_mut, inner) => {
+            p.word(if *is_mut { "*mut " } else { "*const " });
+            emit_type(inner, p);
+        }
+        TypeKind::Slice(inner) => {
+            p.word("[");
+            emit_type(inner, p);
+            p.word("]");
+        }
+        TypeKind::Array(inner, len) => {
+            p.word("[");
+            emit_type(inner, p);
+            p.word("; ");
+            emit_expr(len, p);
+            p.word("]");
+        }
         TypeKind::Infer | TypeKind::Err => p.word("_"),
         TypeKind::Never => p.word("!"),
     }

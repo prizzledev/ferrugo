@@ -55,6 +55,13 @@ mod node {
         pub ident: Ident,
     }
 
+    /// A lifetime such as `'a` or `'static` (the `ident` excludes the leading `'`).
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct Lifetime {
+        pub span: Span,
+        pub ident: Ident,
+    }
+
     // ---- Literals --------------------------------------------------------------------
 
     /// A literal, storing its raw source symbol losslessly plus an optional suffix.
@@ -139,11 +146,19 @@ mod node {
         pub kind: TypeKind,
     }
 
-    /// The kinds of type this slice supports.
+    /// The kinds of type.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub enum TypeKind {
         Path(Path),
         Tuple(Vec<Type>),
+        /// A reference `&'a mut T` (lifetime and `mut` optional).
+        Ref(Option<Lifetime>, bool, Box<Type>),
+        /// A raw pointer `*const T` / `*mut T` (the `bool` is `true` for `mut`).
+        Ptr(bool, Box<Type>),
+        /// A slice `[T]`.
+        Slice(Box<Type>),
+        /// An array `[T; N]`.
+        Array(Box<Type>, Box<Expr>),
         /// The inferred type `_`.
         Infer,
         /// The never type `!`.

@@ -151,6 +151,17 @@ mod tests {
     }
 
     #[test]
+    fn reference_and_compound_types_round_trip() {
+        assert_structural_idempotent("fn f(s: &str) {}");
+        assert_structural_idempotent("fn f(s: &mut i32) {}");
+        assert_structural_idempotent("fn f(s: &'a Thing) {}");
+        assert_structural_idempotent("fn f(p: *const i32, q: *mut u8) {}");
+        assert_structural_idempotent("fn f(s: &[u8]) {}");
+        assert_structural_idempotent("fn f(a: [i32; 4]) {}");
+        assert_structural_idempotent("struct S { data: &'static mut [u8], buf: [u8; 256] }");
+    }
+
+    #[test]
     fn use_and_mod_round_trip() {
         assert_structural_idempotent("use std::collections::HashMap;");
         assert_structural_idempotent("use std::fmt as formatting;");

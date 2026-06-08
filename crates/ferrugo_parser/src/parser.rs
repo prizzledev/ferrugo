@@ -7,9 +7,9 @@
 
 use ferrugo_ast::{
     AttrStyle, Attribute, BinOp, BinOpKind, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn,
-    Ident, Item, ItemKind, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment, StaticItem,
-    Stmt, StmtKind, StructDef, Type, TypeAlias, TypeKind, UnOp, UnOpKind, UseTree, UseTreeKind, Variant,
-    VariantData, Visibility, VisibilityKind,
+    Ident, Item, ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment,
+    StaticItem, Stmt, StmtKind, StructDef, Type, TypeAlias, TypeKind, UnOp, UnOpKind, UseTree, UseTreeKind,
+    Variant, VariantData, Visibility, VisibilityKind,
 };
 use ferrugo_common::{Atom, BytePos, Diagnostic, DiagnosticSink, Edition, ErrorCode, Span, kw};
 use ferrugo_lexer::{Lit as LexLit, LitKind as LexLitKind, Token, TokenKind as Tk};
@@ -564,12 +564,66 @@ impl<'a> Parser<'a> {
             }
             Tk::Ident(_) | Tk::RawIdent(_) => TypeKind::Path(self.parse_path()),
             Tk::OpenParen => self.parse_tuple_or_paren_type(),
+            Tk::And | Tk::AndAnd => self.parse_ref_type(),
+            Tk::Star => self.parse_ptr_type(),
+            Tk::OpenBracket => self.parse_slice_or_array_type(),
             _ => {
                 self.err_expected("a type");
                 TypeKind::Err
             }
         };
         Type { span: self.span_from(lo), kind }
+    }
+
+    fn parse_ref_type(&mut self) -> TypeKind {
+        let doubled = self.check(&Tk::AndAnd);
+        self.bump(); // `&` or `&&`
+        let lifetime = self.parse_opt_lifetime();
+        let is_mut = self.eat_keyword(*kw::MUT);
+        let inner = self.parse_type();
+        if doubled {
+            // `&&T` is `&(&T)`; the lifetime/mut bind to the inner reference.
+            let inner_ref = Type { span: inner.span, kind: TypeKind::Ref(lifetime, is_mut, Box::new(inner)) };
+            TypeKind::Ref(None, false, Box::new(inner_ref))
+        } else {
+            TypeKind::Ref(lifetime, is_mut, Box::new(inner))
+        }
+    }
+
+    fn parse_ptr_type(&mut self) -> TypeKind {
+        self.bump(); // `*`
+        let is_mut = if self.eat_keyword(*kw::MUT) {
+            true
+        } else {
+            self.eat_keyword(*kw::CONST);
+            false
+        };
+        let inner = self.parse_type();
+        TypeKind::Ptr(is_mut, Box::new(inner))
+    }
+
+    fn parse_slice_or_array_type(&mut self) -> TypeKind {
+        self.bump(); // `[`
+        let elem = self.parse_type();
+        let kind = if self.eat(&Tk::Semi) {
+            let len = self.parse_expr();
+            TypeKind::Array(Box::new(elem), Box::new(len))
+        } else {
+            TypeKind::Slice(Box::new(elem))
+        };
+        self.expect(&Tk::CloseBracket);
+        kind
+    }
+
+    fn parse_opt_lifetime(&mut self) -> Option<Lifetime> {
+        if let Tk::Lifetime(name) = self.cur().kind {
+            let lo = self.lo();
+            self.bump();
+            let span = self.span_from(lo);
+            Some(Lifetime { span, ident: Ident { name, span, is_raw: false } })
+        } else {
+            None
+        }
     }
 
     fn parse_tuple_or_paren_type(&mut self) -> TypeKind {
