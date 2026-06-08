@@ -22,28 +22,34 @@ pub const PREC_UNAMBIGUOUS: u8 = u8::MAX;
 
 /// Precedence of prefix unary operators (`-`, `!`, `*`). Binds tighter than any binary
 /// operator, looser than postfix calls/field access.
-pub const PREC_PREFIX: u8 = 12;
+pub const PREC_PREFIX: u8 = 130;
+
+/// Precedence of a cast (`x as T`). Binds tighter than `*` but looser than unary operators.
+pub const PREC_CAST: u8 = 120;
 
 /// Precedence of a range expression (`a..b`). Looser than every binary operator.
-pub const PREC_RANGE: u8 = 2;
+pub const PREC_RANGE: u8 = 20;
 
-/// Precedence of an assignment (`a = b`). The loosest expression form.
-pub const PREC_ASSIGN: u8 = 1;
+/// Precedence of an assignment (`a = b`, `a += b`). The loosest expression form.
+pub const PREC_ASSIGN: u8 = 10;
 
 impl BinOpKind {
     /// Binding power: higher numbers bind tighter.
+    ///
+    /// Values are spaced by ten so that non-binary operators (`as`, ranges, assignment)
+    /// can slot between levels without renumbering.
     #[must_use]
     pub const fn precedence(self) -> u8 {
         match self {
-            BinOpKind::Mul | BinOpKind::Div | BinOpKind::Rem => 11,
-            BinOpKind::Add | BinOpKind::Sub => 10,
-            BinOpKind::Shl | BinOpKind::Shr => 9,
-            BinOpKind::BitAnd => 8,
-            BinOpKind::BitXor => 7,
-            BinOpKind::BitOr => 6,
-            BinOpKind::Eq | BinOpKind::Ne | BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge => 5,
-            BinOpKind::And => 4,
-            BinOpKind::Or => 3,
+            BinOpKind::Mul | BinOpKind::Div | BinOpKind::Rem => 110,
+            BinOpKind::Add | BinOpKind::Sub => 100,
+            BinOpKind::Shl | BinOpKind::Shr => 90,
+            BinOpKind::BitAnd => 80,
+            BinOpKind::BitXor => 70,
+            BinOpKind::BitOr => 60,
+            BinOpKind::Eq | BinOpKind::Ne | BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge => 50,
+            BinOpKind::And => 40,
+            BinOpKind::Or => 30,
         }
     }
 
@@ -102,8 +108,9 @@ pub fn expr_precedence(expr: &Expr) -> u8 {
     match &expr.kind {
         ExprKind::Binary(op, _, _) => op.node.precedence(),
         ExprKind::Unary(_, _) | ExprKind::Ref(_, _) => PREC_PREFIX,
+        ExprKind::Cast(_, _) => PREC_CAST,
         ExprKind::Range(_, _, _) => PREC_RANGE,
-        ExprKind::Assign(_, _) => PREC_ASSIGN,
+        ExprKind::Assign(_, _) | ExprKind::AssignOp(_, _, _) => PREC_ASSIGN,
         _ => PREC_UNAMBIGUOUS,
     }
 }

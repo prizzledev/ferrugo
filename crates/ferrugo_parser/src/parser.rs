@@ -85,9 +85,9 @@ impl<'a> Parser<'a> {
         token
     }
 
-    /// Whether the current effective token begins with `>` (possibly glued as `>>`/`>=`).
+    /// Whether the current effective token begins with `>` (possibly glued as `>>`/`>=`/`>>=`).
     fn at_gt(&self) -> bool {
-        matches!(self.cur().kind, Tk::Gt | Tk::Shr | Tk::Ge)
+        matches!(self.cur().kind, Tk::Gt | Tk::Shr | Tk::Ge | Tk::ShrEq)
     }
 
     /// Consumes a single closing `>`, splitting a glued `>>`/`>=` if necessary.
@@ -109,6 +109,14 @@ impl<'a> Parser<'a> {
                 let mid = BytePos(span.lo.0.saturating_add(1));
                 self.prev_hi = mid;
                 self.pending = Some(Token { kind: Tk::Eq, span: Span::new(mid, span.hi) });
+                true
+            }
+            Tk::ShrEq => {
+                // `>>=` splits to `>` + `>=`.
+                let span = self.cur().span;
+                let mid = BytePos(span.lo.0.saturating_add(1));
+                self.prev_hi = mid;
+                self.pending = Some(Token { kind: Tk::Ge, span: Span::new(mid, span.hi) });
                 true
             }
             _ => false,
@@ -1183,13 +1191,40 @@ impl<'a> Parser<'a> {
 
     fn parse_assign(&mut self) -> Expr {
         let lhs = self.parse_range();
-        if self.check(&Tk::Eq) {
+        if let Some(compound) = self.assign_op() {
+            let op_lo = self.lo();
             self.bump();
+            let op_span = self.span_from(op_lo);
             let rhs = self.parse_assign(); // assignment is right-associative
             let span = lhs.span.to(rhs.span);
-            return Expr::new(ExprKind::Assign(Box::new(lhs), Box::new(rhs)), span);
+            return match compound {
+                None => Expr::new(ExprKind::Assign(Box::new(lhs), Box::new(rhs)), span),
+                Some(node) => Expr::new(
+                    ExprKind::AssignOp(BinOp { node, span: op_span }, Box::new(lhs), Box::new(rhs)),
+                    span,
+                ),
+            };
         }
         lhs
+    }
+
+    /// Recognises an assignment operator at the cursor: `Some(None)` for plain `=`,
+    /// `Some(Some(op))` for a compound `op=`, or `None` if there is no assignment.
+    fn assign_op(&self) -> Option<Option<BinOpKind>> {
+        Some(match self.cur().kind {
+            Tk::Eq => None,
+            Tk::PlusEq => Some(BinOpKind::Add),
+            Tk::MinusEq => Some(BinOpKind::Sub),
+            Tk::StarEq => Some(BinOpKind::Mul),
+            Tk::SlashEq => Some(BinOpKind::Div),
+            Tk::PercentEq => Some(BinOpKind::Rem),
+            Tk::CaretEq => Some(BinOpKind::BitXor),
+            Tk::AndEq => Some(BinOpKind::BitAnd),
+            Tk::OrEq => Some(BinOpKind::BitOr),
+            Tk::ShlEq => Some(BinOpKind::Shl),
+            Tk::ShrEq => Some(BinOpKind::Shr),
+            _ => return None,
+        })
     }
 
     fn parse_range(&mut self) -> Expr {
@@ -1225,7 +1260,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> Expr {
-        let mut lhs = self.parse_prefix();
+        let mut lhs = self.parse_cast();
         while let Some(op) = self.peek_binop() {
             let prec = op.precedence();
             if prec < min_bp {
@@ -1243,6 +1278,18 @@ impl<'a> Parser<'a> {
             );
         }
         lhs
+    }
+
+    /// Parses a prefix expression followed by any `as Type` casts. Casts bind tighter than
+    /// every binary operator but looser than the unary operators in `parse_prefix`.
+    fn parse_cast(&mut self) -> Expr {
+        let lo = self.lo();
+        let mut expr = self.parse_prefix();
+        while self.eat_keyword(*kw::AS) {
+            let ty = self.parse_type();
+            expr = Expr::new(ExprKind::Cast(Box::new(expr), Box::new(ty)), self.span_from(lo));
+        }
+        expr
     }
 
     fn parse_prefix(&mut self) -> Expr {

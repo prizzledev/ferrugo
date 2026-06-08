@@ -285,6 +285,10 @@ mod node {
         Continue,
         /// An assignment `place = value`.
         Assign(Box<Expr>, Box<Expr>),
+        /// A compound assignment `place += value` (the [`BinOp`] is the underlying op).
+        AssignOp(BinOp, Box<Expr>, Box<Expr>),
+        /// A cast `expr as Type`.
+        Cast(Box<Expr>, Box<Type>),
         /// A range `start..end` / `start..=end` (either endpoint may be absent).
         Range(Option<Box<Expr>>, Option<Box<Expr>>, RangeLimits),
         /// A parenthesised expression `( e )`, preserved so round-tripping is faithful.

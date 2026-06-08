@@ -137,6 +137,26 @@ pub enum TokenKind {
     DotDotEq,
     /// `...`
     DotDotDot,
+    /// `+=`
+    PlusEq,
+    /// `-=`
+    MinusEq,
+    /// `*=`
+    StarEq,
+    /// `/=`
+    SlashEq,
+    /// `%=`
+    PercentEq,
+    /// `^=`
+    CaretEq,
+    /// `&=`
+    AndEq,
+    /// `|=`
+    OrEq,
+    /// `<<=`
+    ShlEq,
+    /// `>>=`
+    ShrEq,
 
     // Delimiters.
     /// `(`
@@ -202,6 +222,16 @@ impl TokenKind {
             TokenKind::DotDot => "`..`",
             TokenKind::DotDotEq => "`..=`",
             TokenKind::DotDotDot => "`...`",
+            TokenKind::PlusEq => "`+=`",
+            TokenKind::MinusEq => "`-=`",
+            TokenKind::StarEq => "`*=`",
+            TokenKind::SlashEq => "`/=`",
+            TokenKind::PercentEq => "`%=`",
+            TokenKind::CaretEq => "`^=`",
+            TokenKind::AndEq => "`&=`",
+            TokenKind::OrEq => "`|=`",
+            TokenKind::ShlEq => "`<<=`",
+            TokenKind::ShrEq => "`>>=`",
             TokenKind::OpenParen => "`(`",
             TokenKind::CloseParen => "`)`",
             TokenKind::OpenBrace => "`{`",

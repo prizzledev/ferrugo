@@ -217,6 +217,16 @@ mod tests {
     }
 
     #[test]
+    fn compound_assignment_and_cast_round_trip() {
+        assert_structural_idempotent("fn f() { x += 1; y -= 2; z *= 3; }");
+        assert_structural_idempotent("fn f() { mask &= 1; flags |= 2; bits ^= 3; shifted <<= 4; back >>= 5; }");
+        assert_structural_idempotent("fn f(x: i64) -> i32 { x as i32 }");
+        // Cast binds tighter than `*` and looser than unary `-`.
+        assert_structural_idempotent("fn f(a: i32, b: i32) -> i32 { a as i64 * b as i64 }");
+        assert_structural_idempotent("fn f(p: P) -> usize { p as *const u8 as usize }");
+    }
+
+    #[test]
     fn match_expressions_round_trip() {
         assert_structural_idempotent("fn f(x: i32) -> i32 { match x { 0 => 1, 1 => 2, _ => 0 } }");
         assert_structural_idempotent("fn f(o: Opt) -> i32 { match o { Some(x) => x, None => 0 } }");

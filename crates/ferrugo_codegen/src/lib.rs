@@ -21,7 +21,7 @@ use ferrugo_ast::{
     RangeLimits, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant,
     VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate, expr_precedence,
 };
-use ferrugo_ast::{PREC_PREFIX, PREC_UNAMBIGUOUS};
+use ferrugo_ast::{PREC_CAST, PREC_PREFIX, PREC_UNAMBIGUOUS};
 
 /// Printing configuration.
 #[derive(Clone, Copy, Debug)]
@@ -840,6 +840,25 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
             emit_expr(place, p);
             p.word(" = ");
             emit_expr(value, p);
+        }
+        ExprKind::AssignOp(op, place, value) => {
+            emit_expr(place, p);
+            p.word(" ");
+            p.word(op.node.as_str());
+            p.word("= ");
+            emit_expr(value, p);
+        }
+        ExprKind::Cast(inner, ty) => {
+            // The operand needs parens only if it binds looser than the cast.
+            if expr_precedence(inner) < PREC_CAST {
+                p.word("(");
+                emit_expr(inner, p);
+                p.word(")");
+            } else {
+                emit_expr(inner, p);
+            }
+            p.word(" as ");
+            emit_type(ty, p);
         }
         ExprKind::Range(start, end, limits) => {
             if let Some(start) = start {

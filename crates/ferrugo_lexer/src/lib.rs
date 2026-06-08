@@ -390,21 +390,27 @@ impl Lexer<'_> {
         }
     }
 
+    /// Returns `with_eq` if the next character is `=` (consuming it), else `without`. Used
+    /// to glue compound-assignment operators like `+=` and `<<=`.
+    fn glue_eq(&mut self, with_eq: TokenKind, without: TokenKind) -> TokenKind {
+        if self.cursor.eat('=') { with_eq } else { without }
+    }
+
     fn punct(&mut self) -> TokenKind {
         let c = self.cursor.bump().unwrap_or(EOF);
         match c {
-            '+' => TokenKind::Plus,
+            '+' => self.glue_eq(TokenKind::PlusEq, TokenKind::Plus),
             '-' => {
                 if self.cursor.eat('>') {
                     TokenKind::RArrow
                 } else {
-                    TokenKind::Minus
+                    self.glue_eq(TokenKind::MinusEq, TokenKind::Minus)
                 }
             }
-            '*' => TokenKind::Star,
-            '/' => TokenKind::Slash,
-            '%' => TokenKind::Percent,
-            '^' => TokenKind::Caret,
+            '*' => self.glue_eq(TokenKind::StarEq, TokenKind::Star),
+            '/' => self.glue_eq(TokenKind::SlashEq, TokenKind::Slash),
+            '%' => self.glue_eq(TokenKind::PercentEq, TokenKind::Percent),
+            '^' => self.glue_eq(TokenKind::CaretEq, TokenKind::Caret),
             '!' => {
                 if self.cursor.eat('=') {
                     TokenKind::Ne
@@ -416,14 +422,14 @@ impl Lexer<'_> {
                 if self.cursor.eat('&') {
                     TokenKind::AndAnd
                 } else {
-                    TokenKind::And
+                    self.glue_eq(TokenKind::AndEq, TokenKind::And)
                 }
             }
             '|' => {
                 if self.cursor.eat('|') {
                     TokenKind::OrOr
                 } else {
-                    TokenKind::Or
+                    self.glue_eq(TokenKind::OrEq, TokenKind::Or)
                 }
             }
             '=' => {
@@ -439,7 +445,7 @@ impl Lexer<'_> {
                 if self.cursor.eat('=') {
                     TokenKind::Le
                 } else if self.cursor.eat('<') {
-                    TokenKind::Shl
+                    self.glue_eq(TokenKind::ShlEq, TokenKind::Shl)
                 } else {
                     TokenKind::Lt
                 }
@@ -448,7 +454,7 @@ impl Lexer<'_> {
                 if self.cursor.eat('=') {
                     TokenKind::Ge
                 } else if self.cursor.eat('>') {
-                    TokenKind::Shr
+                    self.glue_eq(TokenKind::ShrEq, TokenKind::Shr)
                 } else {
                     TokenKind::Gt
                 }
