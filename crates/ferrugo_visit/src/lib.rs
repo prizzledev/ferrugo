@@ -17,7 +17,7 @@
 //! }
 //!
 //! let mut path = Path { span: DUMMY_SP, segments: vec![
-//!     PathSegment { span: DUMMY_SP, ident: Ident::from_str("old", DUMMY_SP) },
+//!     PathSegment { span: DUMMY_SP, ident: Ident::from_str("old", DUMMY_SP), args: None },
 //! ]};
 //! path.visit_mut_with(&mut Rename);
 //! assert_eq!(path.segments[0].ident.name, "new");

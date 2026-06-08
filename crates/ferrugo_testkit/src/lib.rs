@@ -151,6 +151,29 @@ mod tests {
     }
 
     #[test]
+    fn generic_arguments_round_trip() {
+        assert_structural_idempotent("fn f(v: Vec<i32>) {}");
+        assert_structural_idempotent("fn f(m: HashMap<String, i32>) {}");
+        // Nested generics close with `>>`, exercising the token splitter.
+        assert_structural_idempotent("fn f() -> Vec<Vec<i32>> { make() }");
+        assert_structural_idempotent("fn f() -> Option<Box<Vec<i32>>> { none() }");
+        assert_structural_idempotent("fn f(r: Result<T, E>) {}");
+        assert_structural_idempotent("struct Holder { items: Vec<Option<i32>>, lookup: HashMap<i32, String> }");
+    }
+
+    #[test]
+    fn turbofish_round_trips() {
+        assert_structural_idempotent("fn f() { let v = Vec::<i32>::new(); }");
+        assert_structural_idempotent("fn f() { collect::<Vec<i32>>(); }");
+    }
+
+    #[test]
+    fn lifetime_and_const_generic_args_round_trip() {
+        assert_structural_idempotent("fn f(x: Ref<'a, i32>) {}");
+        assert_structural_idempotent("fn f(a: Array<i32, 4>) {}");
+    }
+
+    #[test]
     fn reference_and_compound_types_round_trip() {
         assert_structural_idempotent("fn f(s: &str) {}");
         assert_structural_idempotent("fn f(s: &mut i32) {}");

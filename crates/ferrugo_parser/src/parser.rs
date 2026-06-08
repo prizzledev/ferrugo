@@ -7,12 +7,20 @@
 
 use ferrugo_ast::{
     AttrStyle, Attribute, BinOp, BinOpKind, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn,
-    Ident, Item, ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment,
-    StaticItem, Stmt, StmtKind, StructDef, Type, TypeAlias, TypeKind, UnOp, UnOpKind, UseTree, UseTreeKind,
-    Variant, VariantData, Visibility, VisibilityKind,
+    GenericArg, GenericArgs, Ident, Item, ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat,
+    PatKind, Path, PathSegment, StaticItem, Stmt, StmtKind, StructDef, Type, TypeAlias, TypeKind, UnOp,
+    UnOpKind, UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind,
 };
 use ferrugo_common::{Atom, BytePos, Diagnostic, DiagnosticSink, Edition, ErrorCode, Span, kw};
 use ferrugo_lexer::{Lit as LexLit, LitKind as LexLitKind, Token, TokenKind as Tk};
+
+/// Whether a path is being parsed in type position (`Vec<T>`) or expression position
+/// (`foo::<T>`, where generic arguments require the turbofish `::`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathStyle {
+    Type,
+    Expr,
+}
 
 /// The parser state: a token slice plus a cursor and the diagnostics sink.
 pub struct Parser<'a> {
@@ -21,13 +29,17 @@ pub struct Parser<'a> {
     prev_hi: BytePos,
     edition: Edition,
     sink: &'a mut dyn DiagnosticSink,
+    /// A synthetic token produced by splitting a glued `>>`/`>=` while closing generics.
+    /// When set, it is the effective current token; the underlying real token is consumed
+    /// only once this remainder is.
+    pending: Option<Token>,
 }
 
 impl<'a> Parser<'a> {
     /// Creates a parser over `tokens` (which must end with [`Tk::Eof`]).
     pub fn new(tokens: &'a [Token], edition: Edition, sink: &'a mut dyn DiagnosticSink) -> Parser<'a> {
         let prev_hi = tokens.first().map_or(BytePos(0), |t| t.span.lo);
-        Parser { tokens, pos: 0, prev_hi, edition, sink }
+        Parser { tokens, pos: 0, prev_hi, edition, sink, pending: None }
     }
 
     /// The edition this parser interprets source under.
@@ -39,6 +51,9 @@ impl<'a> Parser<'a> {
     // ---- token cursor ----------------------------------------------------------------
 
     fn cur(&self) -> &Token {
+        if let Some(token) = &self.pending {
+            return token;
+        }
         // `pos` never advances past the final Eof token, so this never goes out of bounds.
         self.tokens.get(self.pos).or_else(|| self.tokens.last()).expect("token stream is non-empty")
     }
@@ -52,12 +67,59 @@ impl<'a> Parser<'a> {
     }
 
     fn bump(&mut self) -> Token {
+        if let Some(token) = self.pending.take() {
+            // Consuming the remainder finishes the underlying split token, so advance past it.
+            self.prev_hi = token.span.hi;
+            if self.pos + 1 < self.tokens.len() {
+                self.pos += 1;
+            }
+            return token;
+        }
         let token = self.cur().clone();
         self.prev_hi = token.span.hi;
         if self.pos + 1 < self.tokens.len() {
             self.pos += 1;
         }
         token
+    }
+
+    /// Whether the current effective token begins with `>` (possibly glued as `>>`/`>=`).
+    fn at_gt(&self) -> bool {
+        matches!(self.cur().kind, Tk::Gt | Tk::Shr | Tk::Ge)
+    }
+
+    /// Consumes a single closing `>`, splitting a glued `>>`/`>=` if necessary.
+    fn eat_gt(&mut self) -> bool {
+        match self.cur().kind {
+            Tk::Gt => {
+                self.bump();
+                true
+            }
+            Tk::Shr => {
+                let span = self.cur().span;
+                let mid = BytePos(span.lo.0.saturating_add(1));
+                self.prev_hi = mid;
+                self.pending = Some(Token { kind: Tk::Gt, span: Span::new(mid, span.hi) });
+                true
+            }
+            Tk::Ge => {
+                let span = self.cur().span;
+                let mid = BytePos(span.lo.0.saturating_add(1));
+                self.prev_hi = mid;
+                self.pending = Some(Token { kind: Tk::Eq, span: Span::new(mid, span.hi) });
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn expect_gt(&mut self) -> bool {
+        if self.eat_gt() {
+            true
+        } else {
+            self.err_expected("`>`");
+            false
+        }
     }
 
     fn at_eof(&self) -> bool {
@@ -349,7 +411,7 @@ impl<'a> Parser<'a> {
             if matches!(self.cur().kind, Tk::Ident(_) | Tk::RawIdent(_)) {
                 let seg_lo = self.lo();
                 let ident = self.parse_ident();
-                segments.push(PathSegment { span: self.span_from(seg_lo), ident });
+                segments.push(PathSegment { span: self.span_from(seg_lo), ident, args: None });
                 if self.check(&Tk::PathSep) {
                     self.bump();
                     continue;
@@ -457,7 +519,7 @@ impl<'a> Parser<'a> {
         if !self.expect(&Tk::OpenBracket) {
             return None;
         }
-        let path = self.parse_path();
+        let path = self.parse_simple_path();
         // Arguments (e.g. `derive(Clone)`) are skipped for this slice.
         self.skip_to_close_bracket();
         Some(Attribute { span: self.span_from(lo), style, path })
@@ -562,7 +624,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 TypeKind::Never
             }
-            Tk::Ident(_) | Tk::RawIdent(_) => TypeKind::Path(self.parse_path()),
+            Tk::Ident(_) | Tk::RawIdent(_) => TypeKind::Path(self.parse_path(PathStyle::Type)),
             Tk::OpenParen => self.parse_tuple_or_paren_type(),
             Tk::And | Tk::AndAnd => self.parse_ref_type(),
             Tk::Star => self.parse_ptr_type(),
@@ -654,13 +716,14 @@ impl<'a> Parser<'a> {
 
     // ---- paths and identifiers -------------------------------------------------------
 
-    fn parse_path(&mut self) -> Path {
+    fn parse_path(&mut self, style: PathStyle) -> Path {
         let lo = self.lo();
         let mut segments = Vec::new();
         loop {
             let seg_lo = self.lo();
             let ident = self.parse_ident();
-            segments.push(PathSegment { span: self.span_from(seg_lo), ident });
+            let args = self.parse_segment_args(style);
+            segments.push(PathSegment { span: self.span_from(seg_lo), ident, args });
             if self.check(&Tk::PathSep) && matches!(self.peek_kind(1), Tk::Ident(_) | Tk::RawIdent(_)) {
                 self.bump();
             } else {
@@ -668,6 +731,76 @@ impl<'a> Parser<'a> {
             }
         }
         Path { span: self.span_from(lo), segments }
+    }
+
+    /// A path with no generic arguments, for attributes and `use` declarations.
+    fn parse_simple_path(&mut self) -> Path {
+        let lo = self.lo();
+        let mut segments = Vec::new();
+        loop {
+            let seg_lo = self.lo();
+            let ident = self.parse_ident();
+            segments.push(PathSegment { span: self.span_from(seg_lo), ident, args: None });
+            if self.check(&Tk::PathSep) && matches!(self.peek_kind(1), Tk::Ident(_) | Tk::RawIdent(_)) {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        Path { span: self.span_from(lo), segments }
+    }
+
+    fn parse_segment_args(&mut self, style: PathStyle) -> Option<GenericArgs> {
+        match style {
+            // `Vec<T>` — angle brackets directly after the segment.
+            PathStyle::Type if self.check(&Tk::Lt) => Some(self.parse_angle_args(false)),
+            // `foo::<T>` — the turbofish form required in expression position.
+            PathStyle::Expr if self.check(&Tk::PathSep) && matches!(self.peek_kind(1), Tk::Lt) => {
+                self.bump(); // `::`
+                Some(self.parse_angle_args(true))
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_angle_args(&mut self, turbofish: bool) -> GenericArgs {
+        self.expect(&Tk::Lt);
+        let mut args = Vec::new();
+        while !self.at_gt() && !self.at_eof() {
+            let before = self.pos;
+            args.push(self.parse_generic_arg());
+            if self.pos == before && self.pending.is_none() {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect_gt();
+        GenericArgs::Angle { args, turbofish }
+    }
+
+    fn parse_generic_arg(&mut self) -> GenericArg {
+        if matches!(self.cur().kind, Tk::Lifetime(_)) {
+            if let Some(lifetime) = self.parse_opt_lifetime() {
+                return GenericArg::Lifetime(lifetime);
+            }
+        }
+        if self.check(&Tk::OpenBrace) {
+            self.bump();
+            let expr = self.parse_expr();
+            self.expect(&Tk::CloseBrace);
+            return GenericArg::Const(Box::new(expr));
+        }
+        // A bare literal const argument (`Array<i32, 4>`): consume only the literal, so the
+        // closing `>` is not mistaken for a greater-than operator.
+        if let Tk::Literal(lit) = self.cur().kind.clone() {
+            let lo = self.lo();
+            self.bump();
+            let span = self.span_from(lo);
+            return GenericArg::Const(Box::new(Expr::new(ExprKind::Lit(map_lit(&lit, span)), span)));
+        }
+        GenericArg::Type(self.parse_type())
     }
 
     fn parse_ident(&mut self) -> Ident {
@@ -851,7 +984,7 @@ impl<'a> Parser<'a> {
                 Expr::new(ExprKind::Continue, self.span_from(lo))
             }
             Tk::Ident(_) | Tk::RawIdent(_) => {
-                let path = self.parse_path();
+                let path = self.parse_path(PathStyle::Expr);
                 Expr::new(ExprKind::Path(path), self.span_from(lo))
             }
             Tk::OpenBrace => {
@@ -942,6 +1075,9 @@ impl<'a> Parser<'a> {
     // ---- lookahead and recovery ------------------------------------------------------
 
     fn peek_kind(&self, n: usize) -> Tk {
+        if n == 0 {
+            return self.cur().kind.clone();
+        }
         self.tokens.get(self.pos + n).or_else(|| self.tokens.last()).map_or(Tk::Eof, |t| t.kind.clone())
     }
 

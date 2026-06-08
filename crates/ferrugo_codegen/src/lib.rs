@@ -15,10 +15,10 @@
 //! comment reattachment, and source maps arrive in the codegen-completeness phase.
 
 use ferrugo_ast::{
-    AttrStyle, Attribute, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn, Ident, Item,
-    ItemKind, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, StaticItem, Stmt, StmtKind, StructDef,
-    Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind,
-    expr_precedence,
+    AttrStyle, Attribute, Block, ConstItem, Crate, EnumDef, Expr, ExprKind, FieldDef, Fn, GenericArg,
+    GenericArgs, Ident, Item, ItemKind, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, StaticItem,
+    Stmt, StmtKind, StructDef, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant, VariantData,
+    Visibility, VisibilityKind, expr_precedence,
 };
 use ferrugo_ast::{PREC_PREFIX, PREC_UNAMBIGUOUS};
 
@@ -487,6 +487,47 @@ fn emit_path(path: &Path, p: &mut Printer) {
             p.word("::");
         }
         emit_ident(&segment.ident, p);
+        if let Some(args) = &segment.args {
+            emit_generic_args(args, p);
+        }
+    }
+}
+
+fn emit_generic_args(args: &GenericArgs, p: &mut Printer) {
+    match args {
+        GenericArgs::Angle { args, turbofish } => {
+            if *turbofish {
+                p.word("::");
+            }
+            p.word("<");
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    p.word(", ");
+                }
+                emit_generic_arg(arg, p);
+            }
+            p.word(">");
+        }
+    }
+}
+
+fn emit_generic_arg(arg: &GenericArg, p: &mut Printer) {
+    match arg {
+        GenericArg::Type(ty) => emit_type(ty, p),
+        GenericArg::Lifetime(lt) => {
+            p.word("'");
+            p.word(lt.ident.name.as_str());
+        }
+        GenericArg::Const(expr) => {
+            // A literal const argument prints bare; anything else is braced.
+            if matches!(expr.kind, ExprKind::Lit(_)) {
+                emit_expr(expr, p);
+            } else {
+                p.word("{ ");
+                emit_expr(expr, p);
+                p.word(" }");
+            }
+        }
     }
 }
 

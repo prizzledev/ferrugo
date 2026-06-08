@@ -48,11 +48,30 @@ mod node {
         pub segments: Vec<PathSegment>,
     }
 
-    /// One `ident` component of a [`Path`]. (Generic arguments arrive in a later phase.)
+    /// One `ident` component of a [`Path`], optionally with generic arguments
+    /// (`Vec<T>`, `foo::<T>`).
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct PathSegment {
         pub span: Span,
         pub ident: Ident,
+        pub args: Option<GenericArgs>,
+    }
+
+    /// Generic arguments applied to a path segment.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum GenericArgs {
+        /// Angle-bracketed arguments `<..>`. `turbofish` records whether they were written
+        /// with a leading `::` (as required in expression position).
+        Angle { args: Vec<GenericArg>, turbofish: bool },
+    }
+
+    /// A single generic argument.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub enum GenericArg {
+        Type(Type),
+        Lifetime(Lifetime),
+        /// A const generic argument: a `{ .. }` block or a literal.
+        Const(Box<Expr>),
     }
 
     /// A lifetime such as `'a` or `'static` (the `ident` excludes the leading `'`).
@@ -486,7 +505,7 @@ impl Path {
     /// A single-segment path from one identifier.
     #[must_use]
     pub fn from_ident(ident: Ident) -> Path {
-        Path { span: ident.span, segments: vec![PathSegment { span: ident.span, ident }] }
+        Path { span: ident.span, segments: vec![PathSegment { span: ident.span, ident, args: None }] }
     }
 
     /// If this path is a single identifier, returns it.
