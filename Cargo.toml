@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/ferrugo_common"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.85"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ferrugo/ferrugo"
+authors = ["The ferrugo authors"]
+description = "A from-scratch, swc-style toolchain for parsing, transforming, and generating Rust source code."
+
+[workspace.dependencies]
+# Internal crates (added to this table as each crate is created).
+ferrugo_common = { version = "0.1.0", path = "crates/ferrugo_common" }
+
+# External runtime dependencies — stable, lightweight, and justified.
+rustc-hash = "2"
+smallvec = { version = "1", features = ["union", "const_generics"] }
+memchr = "2"
+bitflags = "2"
+unicode-ident = "1"
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+
+# Dev-only dependencies.
+insta = "1"
+proptest = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[profile.bench]
+lto = "thin"
+codegen-units = 1

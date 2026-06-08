@@ -1,0 +1,20 @@
+[package]
+name = "ferrugo_common"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared foundation (spans, string interner, diagnostics, source maps, comments) for the ferrugo Rust-AST toolchain."
+
+[dependencies]
+rustc-hash.workspace = true
+memchr.workspace = true
+
+[features]
+default = []
+# Swap Rc/RefCell for Arc/Mutex so spans, source maps, and comments cross threads.
+concurrent = []
+
+[lints]
+workspace = true
