@@ -9,8 +9,6 @@ description = "A pretty-printer emitting valid, minimally-parenthesised Rust fro
 
 [dependencies]
 ferrugo_ast.workspace = true
-
-[dev-dependencies]
 ferrugo_common.workspace = true
 
 [lints]

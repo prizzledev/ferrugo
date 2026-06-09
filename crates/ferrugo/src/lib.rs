@@ -90,6 +90,19 @@ pub fn to_string<T: Emit>(node: &T) -> String {
     ferrugo_codegen::to_string(node, &Config::default())
 }
 
+/// Parses `src` and re-emits it with comments preserved — a comment-faithful reformat.
+///
+/// # Errors
+///
+/// Returns the collected diagnostics if the source does not parse cleanly.
+pub fn reformat(src: &str) -> Result<String> {
+    let (parsed, comments) = ferrugo_parser::parse_file_with_comments(src, Edition::default());
+    if parsed.has_errors() {
+        return Err(Error::new(parsed.diagnostics));
+    }
+    Ok(ferrugo_codegen::emit_file_with_comments(&parsed.node, &Config::default(), comments).code)
+}
+
 /// Pretty-prints any AST node with an explicit configuration.
 #[must_use]
 pub fn to_string_with<T: Emit>(node: &T, config: &Config) -> String {

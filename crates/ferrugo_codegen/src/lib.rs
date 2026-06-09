@@ -23,6 +23,7 @@ use ferrugo_ast::{
     VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate, expr_precedence,
 };
 use ferrugo_ast::{PREC_CAST, PREC_PREFIX, PREC_UNAMBIGUOUS};
+use ferrugo_common::{BytePos, Comment, CommentKind, Comments, DocStyle, SingleThreadedComments};
 
 /// Printing configuration.
 #[derive(Clone, Copy, Debug)]
@@ -51,13 +52,22 @@ pub struct Printer {
     out: String,
     indent: usize,
     config: Config,
+    /// The comment side-table to re-emit, if any. Leading comments are drained as the
+    /// nodes they precede are printed (keyed by node start position).
+    comments: Option<SingleThreadedComments>,
 }
 
 impl Printer {
     /// Creates a printer with the given configuration.
     #[must_use]
     pub fn new(config: Config) -> Printer {
-        Printer { out: String::new(), indent: 0, config }
+        Printer { out: String::new(), indent: 0, config, comments: None }
+    }
+
+    /// Creates a printer that re-emits the comments in `comments` as it prints.
+    #[must_use]
+    pub fn with_comments(config: Config, comments: SingleThreadedComments) -> Printer {
+        Printer { out: String::new(), indent: 0, config, comments: Some(comments) }
     }
 
     /// Appends a string verbatim.
@@ -119,6 +129,43 @@ pub fn emit_file(krate: &Crate, config: &Config) -> EmitOutput {
     EmitOutput { code: to_string(krate, config) }
 }
 
+/// Emits a whole crate, re-emitting the comments from `comments` at their original
+/// positions (keyed by node start). Suits formatting and round-tripping where comments
+/// must be preserved.
+#[must_use]
+pub fn emit_file_with_comments(krate: &Crate, config: &Config, comments: SingleThreadedComments) -> EmitOutput {
+    let mut printer = Printer::with_comments(*config, comments);
+    emit_crate(krate, &mut printer);
+    EmitOutput { code: printer.finish() }
+}
+
+/// Drains and emits the leading comments recorded at `pos`, each on its own line.
+fn emit_leading_comments(pos: BytePos, p: &mut Printer) {
+    let list = p.comments.as_ref().and_then(|c| c.take_leading(pos));
+    if let Some(list) = list {
+        for comment in list {
+            emit_comment_text(&comment, p);
+            p.newline();
+        }
+    }
+}
+
+fn emit_comment_text(comment: &Comment, p: &mut Printer) {
+    let opener = match (comment.kind, comment.doc) {
+        (CommentKind::Line, DocStyle::None) => "//",
+        (CommentKind::Line, DocStyle::Outer) => "///",
+        (CommentKind::Line, DocStyle::Inner) => "//!",
+        (CommentKind::Block, DocStyle::None) => "/*",
+        (CommentKind::Block, DocStyle::Outer) => "/**",
+        (CommentKind::Block, DocStyle::Inner) => "/*!",
+    };
+    p.word(opener);
+    p.word(comment.text.as_str());
+    if comment.kind == CommentKind::Block {
+        p.word("*/");
+    }
+}
+
 fn emit_crate(krate: &Crate, p: &mut Printer) {
     for attr in &krate.attrs {
         emit_attr(attr, p);
@@ -129,6 +176,7 @@ fn emit_crate(krate: &Crate, p: &mut Printer) {
             p.word("\n");
             p.newline();
         }
+        emit_leading_comments(item.span.lo, p);
         emit_item(item, p);
     }
     p.word("\n");
@@ -230,6 +278,7 @@ fn emit_braced_items(items: &[Item], p: &mut Printer) {
             p.word("\n");
         }
         p.newline();
+        emit_leading_comments(item.span.lo, p);
         emit_item(item, p);
     }
     p.indent -= 1;
@@ -580,6 +629,7 @@ fn emit_block(block: &Block, p: &mut Printer) {
     p.indent += 1;
     for stmt in &block.stmts {
         p.newline();
+        emit_leading_comments(stmt.span.lo, p);
         emit_stmt(stmt, p);
     }
     p.indent -= 1;

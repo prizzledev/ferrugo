@@ -23,7 +23,7 @@ mod parser;
 pub use parser::Parser;
 
 use ferrugo_ast::{Crate, Expr, Item};
-use ferrugo_common::{BytePos, Diagnostic, Edition, Handler};
+use ferrugo_common::{BytePos, Diagnostic, Edition, Handler, SingleThreadedComments};
 
 /// A parsed node paired with the diagnostics produced while parsing it.
 #[derive(Clone, Debug)]
@@ -65,6 +65,17 @@ pub fn parse_file(src: &str, edition: Edition) -> Parsed<Crate> {
     let tokens = ferrugo_lexer::tokenize_only(src, BytePos(0), &mut handler);
     let node = Parser::new(&tokens, src, BytePos(0), edition, &mut handler).parse_crate();
     Parsed { node, diagnostics: handler.into_diagnostics() }
+}
+
+/// Parses a whole source file, also returning the comment side-table for codegen that
+/// must preserve comments.
+#[must_use]
+pub fn parse_file_with_comments(src: &str, edition: Edition) -> (Parsed<Crate>, SingleThreadedComments) {
+    let mut handler = Handler::new();
+    let comments = SingleThreadedComments::new();
+    let tokens = ferrugo_lexer::tokenize(src, BytePos(0), &mut handler, &comments);
+    let node = Parser::new(&tokens, src, BytePos(0), edition, &mut handler).parse_crate();
+    (Parsed { node, diagnostics: handler.into_diagnostics() }, comments)
 }
 
 /// Parses a single expression.

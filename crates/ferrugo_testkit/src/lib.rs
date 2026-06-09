@@ -94,6 +94,33 @@ mod tests {
     }
 
     #[test]
+    fn comments_are_preserved_through_codegen() {
+        use ferrugo_codegen::emit_file_with_comments;
+        use ferrugo_parser::parse_file_with_comments;
+
+        let src = "\
+// file header comment
+/// doc on the function
+fn main() {
+    // a leading line comment
+    let x = compute();
+    /* block comment */
+    use_it(x);
+}
+";
+        let (parsed, comments) = parse_file_with_comments(src, EDITION);
+        assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+        let out = emit_file_with_comments(&parsed.node, &Config::default(), comments).code;
+
+        for expected in ["// file header comment", "/// doc on the function", "// a leading line comment", "/* block comment */"] {
+            assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
+        }
+        // The output with comments must still parse cleanly.
+        let reparsed = ferrugo_parser::parse_file(&out, EDITION);
+        assert!(!reparsed.has_errors(), "comment-preserving output did not re-parse:\n{out}");
+    }
+
+    #[test]
     fn malformed_input_does_not_panic() {
         let n = assert_no_panic("fn ( { ) } broken +++");
         assert!(n > 0, "malformed input should report diagnostics");
