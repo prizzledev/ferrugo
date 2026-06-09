@@ -217,6 +217,14 @@ mod tests {
     }
 
     #[test]
+    fn item_macros_and_macro_rules_round_trip() {
+        assert_structural_idempotent("thread_local! { static X: i32 = 0; }");
+        assert_structural_idempotent("lazy_static!(static ref Y: i32 = 1;);");
+        assert_structural_idempotent("macro_rules! my_vec { () => { Vec::new() }; ($x:expr) => { foo($x) }; }");
+        assert_structural_idempotent("mod m { thread_local! { static Z: i32 = 0; } fn f() {} }");
+    }
+
+    #[test]
     fn macro_invocations_round_trip() {
         assert_structural_idempotent("fn f() { println!(\"hello {}\", name); }");
         assert_structural_idempotent("fn f() -> V { vec![1, 2, 3] }");

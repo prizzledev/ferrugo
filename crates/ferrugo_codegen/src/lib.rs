@@ -155,7 +155,33 @@ fn emit_item(item: &Item, p: &mut Printer) {
         ItemKind::Mod(m) => emit_mod(m, p),
         ItemKind::Impl(i) => emit_impl(i, p),
         ItemKind::Trait(t) => emit_trait(t, p),
+        ItemKind::MacCall(mac) => {
+            emit_mac_call(mac, p);
+            if !matches!(mac.delim, MacDelim::Brace) {
+                p.word(";");
+            }
+        }
+        ItemKind::MacroDef(def) => {
+            p.word("macro_rules! ");
+            emit_ident(&def.ident, p);
+            p.word(" ");
+            let (open, close) = mac_delims(def.delim);
+            p.word(open);
+            p.word(def.tokens.as_str());
+            p.word(close);
+            if !matches!(def.delim, MacDelim::Brace) {
+                p.word(";");
+            }
+        }
         ItemKind::Err => p.word("/* error */"),
+    }
+}
+
+fn mac_delims(delim: MacDelim) -> (&'static str, &'static str) {
+    match delim {
+        MacDelim::Paren => ("(", ")"),
+        MacDelim::Bracket => ("[", "]"),
+        MacDelim::Brace => ("{", "}"),
     }
 }
 
@@ -981,11 +1007,7 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
 fn emit_mac_call(mac: &MacCall, p: &mut Printer) {
     emit_path(&mac.path, p);
     p.word("!");
-    let (open, close) = match mac.delim {
-        MacDelim::Paren => ("(", ")"),
-        MacDelim::Bracket => ("[", "]"),
-        MacDelim::Brace => ("{", "}"),
-    };
+    let (open, close) = mac_delims(mac.delim);
     p.word(open);
     p.word(mac.tokens.as_str());
     p.word(close);

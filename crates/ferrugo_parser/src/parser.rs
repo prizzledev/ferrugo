@@ -10,8 +10,8 @@ use ferrugo_ast::{
     EnumDef,
     Expr, ExprKind, FieldDef, FieldExpr, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam,
     GenericParamKind, Generics, Ident,
-    ImplItem, Item, ItemKind, Lifetime, Lit, LitKind, Local, MacCall, MacDelim, ModItem, Param, Pat, PatKind,
-    Path, PathSegment,
+    ImplItem, Item, ItemKind, Lifetime, Lit, LitKind, Local, MacCall, MacDelim, MacroDef, ModItem, Param, Pat,
+    PatKind, Path, PathSegment,
     RangeLimits, SelfParam, StaticItem, Stmt, StmtKind, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp,
     UnOpKind, UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind, WhereBounded,
     WhereClause, WherePredicate,
@@ -312,6 +312,30 @@ impl<'a> Parser<'a> {
             ItemKind::Impl(Box::new(self.parse_impl(false)))
         } else if self.at_keyword(*kw::TRAIT) {
             ItemKind::Trait(Box::new(self.parse_trait(false)))
+        } else if self.at_keyword(*kw::MACRO_RULES) && matches!(self.peek_kind(1), Tk::Not) {
+            self.bump(); // `macro_rules`
+            self.bump(); // `!`
+            let ident = self.parse_ident();
+            let (delim, tokens) = self.parse_mac_args();
+            if !matches!(delim, MacDelim::Brace) {
+                self.eat(&Tk::Semi);
+            }
+            ItemKind::MacroDef(Box::new(MacroDef { ident, delim, tokens }))
+        } else if matches!(self.cur().kind, Tk::Ident(_) | Tk::RawIdent(_)) {
+            // An item-position macro invocation: `path! { .. }` / `path!(..);`.
+            let path = self.parse_path(PathStyle::Expr);
+            if self.check(&Tk::Not) {
+                self.bump();
+                let (delim, tokens) = self.parse_mac_args();
+                if !matches!(delim, MacDelim::Brace) {
+                    self.eat(&Tk::Semi);
+                }
+                ItemKind::MacCall(Box::new(MacCall { path, delim, tokens }))
+            } else {
+                self.err_expected("an item");
+                self.recover_to_item();
+                ItemKind::Err
+            }
         } else {
             self.err_expected("an item");
             self.recover_to_item();

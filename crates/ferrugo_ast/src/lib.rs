@@ -455,8 +455,20 @@ mod node {
         Mod(Box<ModItem>),
         Impl(Box<ImplItem>),
         Trait(Box<TraitItem>),
+        /// An item-position macro invocation, e.g. `thread_local! { .. }`.
+        MacCall(Box<MacCall>),
+        /// A `macro_rules! name { .. }` definition.
+        MacroDef(Box<MacroDef>),
         /// An item the parser could not parse.
         Err,
+    }
+
+    /// A `macro_rules! name { .. }` definition (the body captured as raw text).
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct MacroDef {
+        pub ident: Ident,
+        pub delim: MacDelim,
+        pub tokens: Atom,
     }
 
     /// An `impl` block: inherent (`impl T { .. }`) or trait (`impl Tr for T { .. }`).
