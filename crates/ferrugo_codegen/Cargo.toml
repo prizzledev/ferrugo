@@ -11,5 +11,10 @@ description = "A pretty-printer emitting valid, minimally-parenthesised Rust fro
 ferrugo_ast.workspace = true
 ferrugo_common.workspace = true
 
+[features]
+default = []
+# Records output-offset → source-span mappings during emission (see `to_string_mapped`).
+sourcemap = []
+
 [lints]
 workspace = true

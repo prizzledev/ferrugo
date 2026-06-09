@@ -11,8 +11,11 @@
 //! assert_eq!(ferrugo_codegen::to_string(&one, &Default::default()), "1");
 //! ```
 //!
-//! This slice uses a direct recursive emitter. The width-aware Oppen/Wadler engine,
-//! comment reattachment, and source maps arrive in the codegen-completeness phase.
+//! Layout is produced by a width-aware Oppen/Wadler pretty-printing engine ([`pp`]): node
+//! emitters feed it boxes and breaks, and lines that exceed `max_width` wrap automatically
+//! while short ones stay on a single line. Re-parsing the output always yields the same AST.
+
+mod pp;
 
 use ferrugo_ast::{
     Arm, AttrStyle, Attribute, Block, Closure, ClosureParam, ConstItem, Crate, EnumDef, Expr, ExprKind,
@@ -48,11 +51,13 @@ pub struct EmitOutput {
     pub code: String,
 }
 
-/// A growable output buffer that tracks indentation.
-#[derive(Debug)]
+/// The pretty-printing driver: a width-aware [`pp::Printer`] plus the comment side-table and
+/// the active [`Config`]. Node emitters describe layout by opening boxes ([`cbox`](Printer::cbox)/
+/// [`ibox`](Printer::ibox)), emitting [`word`](Printer::word)s, and placing breaks
+/// ([`space`](Printer::space)/[`hardbreak`](Printer::hardbreak)); the engine decides which breaks
+/// become newlines so lines stay within `max_width`.
 pub struct Printer {
-    out: String,
-    indent: usize,
+    pp: pp::Printer,
     config: Config,
     /// The comment side-table to re-emit, if any. Leading comments are drained as the
     /// nodes they precede are printed (keyed by node start position).
@@ -63,31 +68,79 @@ impl Printer {
     /// Creates a printer with the given configuration.
     #[must_use]
     pub fn new(config: Config) -> Printer {
-        Printer { out: String::new(), indent: 0, config, comments: None }
+        Printer { pp: pp::Printer::new(config.max_width as isize), config, comments: None }
     }
 
     /// Creates a printer that re-emits the comments in `comments` as it prints.
     #[must_use]
     pub fn with_comments(config: Config, comments: SingleThreadedComments) -> Printer {
-        Printer { out: String::new(), indent: 0, config, comments: Some(comments) }
+        Printer { pp: pp::Printer::new(config.max_width as isize), config, comments: Some(comments) }
     }
 
-    /// Appends a string verbatim.
+    /// Appends a string verbatim (it carries no internal break points).
     pub fn word(&mut self, s: &str) {
-        self.out.push_str(s);
+        self.pp.word(s.to_owned());
     }
 
-    fn newline(&mut self) {
-        self.out.push('\n');
-        for _ in 0..self.indent * self.config.indent {
-            self.out.push(' ');
-        }
+    /// The configured indentation unit, in columns.
+    fn indent_unit(&self) -> isize {
+        self.config.indent as isize
     }
 
-    /// Consumes the printer, returning the accumulated output.
+    /// Opens a consistent box indented one level when broken (all-or-nothing breaks): blocks,
+    /// braced field lists, match arms.
+    fn cbox(&mut self) {
+        let n = self.indent_unit();
+        self.pp.cbox(n);
+    }
+
+    /// Closes the innermost open box.
+    fn end(&mut self) {
+        self.pp.end();
+    }
+
+    /// A break that is a single space when it fits, else a newline + indent.
+    fn space(&mut self) {
+        self.pp.space();
+    }
+
+    /// A break that is nothing when it fits, else a newline + indent.
+    fn zerobreak(&mut self) {
+        self.pp.zerobreak();
+    }
+
+    /// A break that always becomes a newline + indent (and forces its box to break).
+    fn hardbreak(&mut self) {
+        self.pp.hardbreak();
+    }
+
+    /// A zero-width break that out-dents one level — places a closing delimiter back at the
+    /// box's outer indentation when the box breaks (nothing when it fits).
+    fn dedent_break(&mut self) {
+        let n = self.indent_unit();
+        self.pp.break_offset(0, -n);
+    }
+
+    /// Records a source mapping at the current output position. A no-op unless the `sourcemap`
+    /// feature is enabled, so node emitters can mark boundaries unconditionally.
+    fn map(&mut self, span: ferrugo_common::Span) {
+        #[cfg(feature = "sourcemap")]
+        self.pp.mark(span);
+        #[cfg(not(feature = "sourcemap"))]
+        let _ = span;
+    }
+
+    /// Consumes the printer, flushing buffered layout and returning the rendered output.
     #[must_use]
     pub fn finish(self) -> String {
-        self.out
+        self.pp.eof()
+    }
+
+    /// Consumes the printer, returning the output and the recorded source mappings.
+    #[cfg(feature = "sourcemap")]
+    #[must_use]
+    fn finish_mapped(self) -> (String, Vec<(u32, ferrugo_common::Span)>) {
+        self.pp.eof_mapped()
     }
 }
 
@@ -125,6 +178,35 @@ pub fn to_string<T: Emit>(node: &T, config: &Config) -> String {
     printer.finish()
 }
 
+/// A single output-offset → source-span correspondence recorded during emission.
+#[cfg(feature = "sourcemap")]
+#[derive(Clone, Copy, Debug)]
+pub struct Mapping {
+    /// Byte offset into the emitted string.
+    pub out: u32,
+    /// The source span of the node emitted at that offset.
+    pub src: ferrugo_common::Span,
+}
+
+/// The source map produced alongside [`to_string_mapped`]: node-boundary mappings in emit order.
+#[cfg(feature = "sourcemap")]
+#[derive(Clone, Debug, Default)]
+pub struct SourceMap {
+    pub mappings: Vec<Mapping>,
+}
+
+/// Emits `node`, additionally returning a [`SourceMap`] of output offsets to source spans
+/// recorded at item/statement/expression boundaries. Requires the `sourcemap` feature.
+#[cfg(feature = "sourcemap")]
+#[must_use]
+pub fn to_string_mapped<T: Emit>(node: &T, config: &Config) -> (String, SourceMap) {
+    let mut printer = Printer::new(*config);
+    node.emit(&mut printer);
+    let (code, raw) = printer.finish_mapped();
+    let mappings = raw.into_iter().map(|(out, src)| Mapping { out, src }).collect();
+    (code, SourceMap { mappings })
+}
+
 /// Emits a whole crate, returning the formatted source.
 #[must_use]
 pub fn emit_file(krate: &Crate, config: &Config) -> EmitOutput {
@@ -147,7 +229,7 @@ fn emit_leading_comments(pos: BytePos, p: &mut Printer) {
     if let Some(list) = list {
         for comment in list {
             emit_comment_text(&comment, p);
-            p.newline();
+            p.hardbreak();
         }
     }
 }
@@ -183,24 +265,26 @@ fn emit_comment_text(comment: &Comment, p: &mut Printer) {
 fn emit_crate(krate: &Crate, p: &mut Printer) {
     for attr in &krate.attrs {
         emit_attr(attr, p);
-        p.newline();
+        p.hardbreak();
     }
     for (i, item) in krate.items.iter().enumerate() {
         if i > 0 {
-            p.word("\n");
-            p.newline();
+            // A blank line between top-level items (two breaks: one ends the line, one is blank).
+            p.hardbreak();
+            p.hardbreak();
         }
         emit_leading_comments(item.span.lo, p);
         emit_item(item, p);
         emit_trailing_comments(item.span.hi, p);
     }
-    p.word("\n");
+    p.hardbreak();
 }
 
 fn emit_item(item: &Item, p: &mut Printer) {
+    p.map(item.span);
     for attr in &item.attrs {
         emit_attr(attr, p);
-        p.newline();
+        p.hardbreak();
     }
     emit_visibility(&item.vis, p);
     match &item.kind {
@@ -289,18 +373,19 @@ fn emit_braced_items(items: &[Item], p: &mut Printer) {
         return;
     }
     p.word(" {");
-    p.indent += 1;
+    p.cbox();
     for (i, item) in items.iter().enumerate() {
+        // A blank line between items (the extra break renders an empty line).
         if i > 0 {
-            p.word("\n");
+            p.hardbreak();
         }
-        p.newline();
+        p.hardbreak();
         emit_leading_comments(item.span.lo, p);
         emit_item(item, p);
         emit_trailing_comments(item.span.hi, p);
     }
-    p.indent -= 1;
-    p.newline();
+    p.end();
+    p.hardbreak();
     p.word("}");
 }
 
@@ -346,14 +431,14 @@ fn emit_named_fields(fields: &[FieldDef], p: &mut Printer) {
         return;
     }
     p.word("{");
-    p.indent += 1;
+    p.cbox();
     for field in fields {
-        p.newline();
+        p.hardbreak();
         emit_field(field, p);
         p.word(",");
     }
-    p.indent -= 1;
-    p.newline();
+    p.end();
+    p.hardbreak();
     p.word("}");
 }
 
@@ -388,14 +473,14 @@ fn emit_enum(e: &EnumDef, p: &mut Printer) {
         return;
     }
     p.word(" {");
-    p.indent += 1;
+    p.cbox();
     for variant in &e.variants {
-        p.newline();
+        p.hardbreak();
         emit_variant(variant, p);
         p.word(",");
     }
-    p.indent -= 1;
-    p.newline();
+    p.end();
+    p.hardbreak();
     p.word("}");
 }
 
@@ -688,19 +773,20 @@ fn emit_block(block: &Block, p: &mut Printer) {
         return;
     }
     p.word("{");
-    p.indent += 1;
+    p.cbox();
     for stmt in &block.stmts {
-        p.newline();
+        p.hardbreak();
         emit_leading_comments(stmt.span.lo, p);
         emit_stmt(stmt, p);
         emit_trailing_comments(stmt.span.hi, p);
     }
-    p.indent -= 1;
-    p.newline();
+    p.end();
+    p.hardbreak();
     p.word("}");
 }
 
 fn emit_stmt(stmt: &Stmt, p: &mut Printer) {
+    p.map(stmt.span);
     match &stmt.kind {
         StmtKind::Local(local) => emit_local(local, p),
         StmtKind::Item(item) => emit_item(item, p),
@@ -739,13 +825,13 @@ fn emit_match(scrutinee: &Expr, arms: &[Arm], p: &mut Printer) {
         return;
     }
     p.word(" {");
-    p.indent += 1;
+    p.cbox();
     for arm in arms {
-        p.newline();
+        p.hardbreak();
         emit_arm(arm, p);
     }
-    p.indent -= 1;
-    p.newline();
+    p.end();
+    p.hardbreak();
     p.word("}");
 }
 
@@ -1034,6 +1120,7 @@ fn emit_ident(ident: &Ident, p: &mut Printer) {
 }
 
 fn emit_expr(expr: &Expr, p: &mut Printer) {
+    p.map(expr.span);
     match &expr.kind {
         ExprKind::Lit(lit) => emit_lit(lit, p),
         ExprKind::Path(path) => emit_path(path, p),
@@ -1306,15 +1393,27 @@ fn emit_closure_param(param: &ClosureParam, p: &mut Printer) {
     }
 }
 
-fn emit_args(args: &[Expr], p: &mut Printer) {
-    p.word("(");
-    for (i, arg) in args.iter().enumerate() {
+/// Emits an `open … close` comma-separated list that stays on one line when it fits within
+/// `max_width`, and otherwise breaks one element per line with the closing delimiter
+/// out-dented. The consistent box makes it all-or-nothing, like rustfmt.
+fn emit_comma_list<T>(open: &str, items: &[T], close: &str, p: &mut Printer, mut emit: impl FnMut(&T, &mut Printer)) {
+    p.word(open);
+    p.cbox();
+    p.zerobreak();
+    for (i, item) in items.iter().enumerate() {
         if i > 0 {
-            p.word(", ");
+            p.word(",");
+            p.space();
         }
-        emit_expr(arg, p);
+        emit(item, p);
     }
-    p.word(")");
+    p.dedent_break();
+    p.end();
+    p.word(close);
+}
+
+fn emit_args(args: &[Expr], p: &mut Printer) {
+    emit_comma_list("(", args, ")", p, emit_expr);
 }
 
 fn emit_if(cond: &Expr, then: &Block, els: Option<&Expr>, p: &mut Printer) {
@@ -1422,6 +1521,28 @@ mod tests {
             ExprKind::Lit(Lit { span: DUMMY_SP, kind: LitKind::Int, symbol: Atom::new(n), suffix: None }),
             DUMMY_SP,
         )
+    }
+
+    #[cfg(feature = "sourcemap")]
+    #[test]
+    fn source_map_records_in_bounds_offsets() {
+        use ferrugo_common::BytePos;
+        // Two nested expressions with distinct spans; their mapped offsets must point inside
+        // the emitted string and follow emit order.
+        let inner =
+            Expr::new(ExprKind::Lit(Lit { span: Span::new(BytePos(10), BytePos(11)), kind: LitKind::Int, symbol: Atom::new("1"), suffix: None }), Span::new(BytePos(10), BytePos(11)));
+        let outer = Expr::new(
+            ExprKind::Unary(UnOp { node: ferrugo_ast::UnOpKind::Neg, span: DUMMY_SP }, Box::new(inner)),
+            Span::new(BytePos(9), BytePos(11)),
+        );
+        let (code, map) = to_string_mapped(&outer, &cfg());
+        assert_eq!(code, "-1");
+        assert!(map.mappings.len() >= 2, "expected mappings for both exprs: {:?}", map.mappings);
+        for m in &map.mappings {
+            assert!((m.out as usize) <= code.len(), "offset {} out of bounds for {code:?}", m.out);
+        }
+        // The outer expr is emitted before the inner operand.
+        assert!(map.mappings[0].out <= map.mappings[1].out, "mappings out of emit order: {:?}", map.mappings);
     }
 
     fn bin(op: ferrugo_ast::BinOpKind, l: Expr, r: Expr) -> Expr {

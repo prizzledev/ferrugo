@@ -316,6 +316,22 @@ mod tests {
     }
 
     #[test]
+    fn short_calls_never_wrap_but_wide_ones_do() {
+        // A short call stays on one line …
+        assert_eq!(to_string(&parse_expr("f(1, 2)").unwrap()), "f(1, 2)");
+        assert_eq!(to_string(&parse_expr("1 + 2 * 3").unwrap()), "1 + 2 * 3");
+
+        // … while a call whose arguments exceed the 100-column margin wraps one per line and
+        // still re-parses to the same AST (layout changes, structure does not).
+        let wide = "fn f() { compute(alpha_value, beta_value, gamma_value, delta_value, epsilon_value, zeta_value, eta_value, theta_value); }";
+        let out = to_string(&parse_item(wide).unwrap());
+        assert!(out.contains("compute(\n"), "wide call did not wrap:\n{out}");
+        assert!(out.lines().all(|l| l.len() <= 100), "a line exceeded the margin:\n{out}");
+        let reparsed = parse_item(&out).expect("wrapped output re-parses");
+        assert_eq!(parse_item(wide).unwrap(), reparsed, "wrapping changed the AST");
+    }
+
+    #[test]
     fn trailing_comments_reattach_inline() {
         // A comment on the same line as a statement/item re-emits inline after it, not on
         // the following line (which is what leading-only handling used to produce).
