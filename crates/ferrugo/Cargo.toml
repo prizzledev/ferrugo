@@ -18,6 +18,8 @@ ferrugo_codegen.workspace = true
 [dev-dependencies]
 ferrugo_testkit.workspace = true
 criterion.workspace = true
+# An external, ecosystem-standard Rust parser, for a head-to-head speed comparison.
+syn = { workspace = true }
 
 [[bench]]
 name = "throughput"
