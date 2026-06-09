@@ -1546,9 +1546,20 @@ impl<'a> Parser<'a> {
             }
             Tk::Ident(a) if a == *kw::WHILE => {
                 self.bump();
-                let cond = self.parse_cond_expr();
-                let block = self.parse_block();
-                Expr::new(ExprKind::While(Box::new(cond), Box::new(block)), self.span_from(lo))
+                if self.eat_keyword(*kw::LET) {
+                    let pat = self.parse_pat();
+                    self.expect(&Tk::Eq);
+                    let scrutinee = self.parse_cond_expr();
+                    let block = self.parse_block();
+                    Expr::new(
+                        ExprKind::WhileLet(Box::new(pat), Box::new(scrutinee), Box::new(block)),
+                        self.span_from(lo),
+                    )
+                } else {
+                    let cond = self.parse_cond_expr();
+                    let block = self.parse_block();
+                    Expr::new(ExprKind::While(Box::new(cond), Box::new(block)), self.span_from(lo))
+                }
             }
             Tk::Ident(a) if a == *kw::FOR => self.parse_for(),
             Tk::Ident(a) if a == *kw::MATCH => self.parse_match(),
@@ -1700,20 +1711,35 @@ impl<'a> Parser<'a> {
     fn parse_if(&mut self) -> Expr {
         let lo = self.lo();
         self.eat_keyword(*kw::IF);
+        if self.eat_keyword(*kw::LET) {
+            let pat = self.parse_pat();
+            self.expect(&Tk::Eq);
+            let scrutinee = self.parse_cond_expr();
+            let then = self.parse_block();
+            let els = self.parse_else();
+            return Expr::new(
+                ExprKind::IfLet(Box::new(pat), Box::new(scrutinee), Box::new(then), els),
+                self.span_from(lo),
+            );
+        }
         let cond = self.parse_cond_expr();
         let then = self.parse_block();
-        let els = if self.eat_keyword(*kw::ELSE) {
-            if self.at_keyword(*kw::IF) {
-                Some(Box::new(self.parse_if()))
-            } else {
-                let else_lo = self.lo();
-                let block = self.parse_block();
-                Some(Box::new(Expr::new(ExprKind::Block(Box::new(block)), self.span_from(else_lo))))
-            }
-        } else {
-            None
-        };
+        let els = self.parse_else();
         Expr::new(ExprKind::If(Box::new(cond), Box::new(then), els), self.span_from(lo))
+    }
+
+    /// Parses an optional `else` branch (another `if`/`if let`, or a block).
+    fn parse_else(&mut self) -> Option<Box<Expr>> {
+        if !self.eat_keyword(*kw::ELSE) {
+            return None;
+        }
+        if self.at_keyword(*kw::IF) {
+            Some(Box::new(self.parse_if()))
+        } else {
+            let else_lo = self.lo();
+            let block = self.parse_block();
+            Some(Box::new(Expr::new(ExprKind::Block(Box::new(block)), self.span_from(else_lo))))
+        }
     }
 
     /// Parses the optional value of a `return`/`break`: an expression unless the next token

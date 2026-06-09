@@ -274,6 +274,10 @@ mod node {
         Index(Box<Expr>, Box<Expr>),
         /// `if cond { .. }` with an optional `else` branch (a block or another `if`).
         If(Box<Expr>, Box<Block>, Option<Box<Expr>>),
+        /// `if let pat = scrutinee { .. } else { .. }`.
+        IfLet(Box<Pat>, Box<Expr>, Box<Block>, Option<Box<Expr>>),
+        /// `while let pat = scrutinee { .. }`.
+        WhileLet(Box<Pat>, Box<Expr>, Box<Block>),
         /// A block expression `{ .. }`.
         Block(Box<Block>),
         /// `loop { .. }`.

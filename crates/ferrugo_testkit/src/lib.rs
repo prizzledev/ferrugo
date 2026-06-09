@@ -296,6 +296,14 @@ mod tests {
     }
 
     #[test]
+    fn if_let_and_while_let_round_trip() {
+        assert_structural_idempotent("fn f(o: O) { if let Some(x) = o { g(x); } }");
+        assert_structural_idempotent("fn f(o: O) -> i32 { if let Some(x) = o { x } else { 0 } }");
+        assert_structural_idempotent("fn f(o: O) { while let Some(x) = next() { use_it(x); } }");
+        assert_structural_idempotent("fn f(n: N) { if let A(a) = n { g(a); } else if let B(b) = n { h(b); } else { z(); } }");
+    }
+
+    #[test]
     fn match_expressions_round_trip() {
         assert_structural_idempotent("fn f(x: i32) -> i32 { match x { 0 => 1, 1 => 2, _ => 0 } }");
         assert_structural_idempotent("fn f(o: Opt) -> i32 { match o { Some(x) => x, None => 0 } }");

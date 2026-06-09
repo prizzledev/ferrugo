@@ -822,6 +822,26 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
             p.word("]");
         }
         ExprKind::If(cond, then, els) => emit_if(cond, then, els.as_deref(), p),
+        ExprKind::IfLet(pat, scrutinee, then, els) => {
+            p.word("if let ");
+            emit_pat(pat, p);
+            p.word(" = ");
+            emit_expr(scrutinee, p);
+            p.word(" ");
+            emit_block(then, p);
+            if let Some(else_expr) = els {
+                p.word(" else ");
+                emit_expr(else_expr, p);
+            }
+        }
+        ExprKind::WhileLet(pat, scrutinee, block) => {
+            p.word("while let ");
+            emit_pat(pat, p);
+            p.word(" = ");
+            emit_expr(scrutinee, p);
+            p.word(" ");
+            emit_block(block, p);
+        }
         ExprKind::Block(block) => emit_block(block, p),
         ExprKind::Loop(block) => {
             p.word("loop ");
