@@ -94,6 +94,13 @@ impl Printer {
         self.pp.cbox(n);
     }
 
+    /// Opens a consistent box with no extra indent of its own (offset 0). Used to enclose a
+    /// signature so closing its `End` resolves the wrappable collapse boxes inside it before
+    /// the body's hardbreaks reach the look-ahead buffer.
+    fn cbox0(&mut self) {
+        self.pp.cbox(0);
+    }
+
     /// Closes the innermost open box.
     fn end(&mut self) {
         self.pp.end();
@@ -119,6 +126,13 @@ impl Printer {
     fn dedent_break(&mut self) {
         let n = self.indent_unit();
         self.pp.break_offset(0, -n);
+    }
+
+    /// A break that is a single space when it fits, else a newline out-dented one level — used to
+    /// place `where`/`{` back at the construct's base column when a signature box breaks.
+    fn dedent_space(&mut self) {
+        let n = self.indent_unit();
+        self.pp.break_offset(1, -n);
     }
 
     /// Records a source mapping at the current output position. A no-op unless the `sourcemap`
@@ -335,38 +349,51 @@ fn mac_delims(delim: MacDelim) -> (&'static str, &'static str) {
 }
 
 fn emit_impl(i: &ImplItem, p: &mut Printer) {
-    if i.is_unsafe {
-        p.word("unsafe ");
-    }
-    p.word("impl");
-    emit_generic_params(&i.generics.params, p);
-    p.word(" ");
-    if let Some(trait_) = &i.trait_ {
-        emit_type(trait_, p);
-        p.word(" for ");
-    }
-    emit_type(&i.self_ty, p);
-    emit_where(i.generics.where_clause.as_ref(), p);
-    emit_braced_items(&i.items, p);
+    emit_head_signature(
+        p,
+        |p| {
+            if i.is_unsafe {
+                p.word("unsafe ");
+            }
+            p.word("impl");
+            emit_generic_params(&i.generics.params, p);
+            p.word(" ");
+            if let Some(trait_) = &i.trait_ {
+                emit_type(trait_, p);
+                p.word(" for ");
+            }
+            emit_type(&i.self_ty, p);
+        },
+        i.generics.where_clause.as_ref(),
+        i.items.is_empty(),
+        |p| emit_items_content(&i.items, p),
+    );
 }
 
 fn emit_trait(t: &TraitItem, p: &mut Printer) {
-    if t.is_unsafe {
-        p.word("unsafe ");
-    }
-    p.word("trait ");
-    emit_ident(&t.ident, p);
-    emit_generic_params(&t.generics.params, p);
-    if !t.bounds.is_empty() {
-        p.word(": ");
-        emit_bounds(&t.bounds, p);
-    }
-    emit_where(t.generics.where_clause.as_ref(), p);
-    emit_braced_items(&t.items, p);
+    emit_head_signature(
+        p,
+        |p| {
+            if t.is_unsafe {
+                p.word("unsafe ");
+            }
+            p.word("trait ");
+            emit_ident(&t.ident, p);
+            emit_generic_params(&t.generics.params, p);
+            if !t.bounds.is_empty() {
+                p.word(": ");
+                emit_bounds(&t.bounds, p);
+            }
+        },
+        t.generics.where_clause.as_ref(),
+        t.items.is_empty(),
+        |p| emit_items_content(&t.items, p),
+    );
 }
 
-/// Emits a brace-delimited item list (the body of a module, `impl`, or `trait`), one item
-/// per line with a blank line between them.
+/// Emits a brace-delimited item list (the body of a module or foreign block), one item per line
+/// with a blank line between them. (`impl`/`trait` bodies go through [`emit_head_signature`] +
+/// [`emit_items_content`] so their signature boxes resolve before the body's hardbreaks.)
 fn emit_braced_items(items: &[Item], p: &mut Printer) {
     if items.is_empty() {
         p.word(" {}");
@@ -374,6 +401,16 @@ fn emit_braced_items(items: &[Item], p: &mut Printer) {
     }
     p.word(" {");
     p.cbox();
+    emit_items_content(items, p);
+    p.end();
+    p.hardbreak();
+    p.word("}");
+}
+
+/// Emits item-list body content — each item hardbreak-led with a blank line between — *without*
+/// opening a box. The caller supplies the enclosing box (a module/foreign `cbox`, or the head
+/// box of an `impl`/`trait`).
+fn emit_items_content(items: &[Item], p: &mut Printer) {
     for (i, item) in items.iter().enumerate() {
         // A blank line between items (the extra break renders an empty line).
         if i > 0 {
@@ -384,9 +421,6 @@ fn emit_braced_items(items: &[Item], p: &mut Printer) {
         emit_item(item, p);
         emit_trailing_comments(item.span.hi, p);
     }
-    p.end();
-    p.hardbreak();
-    p.word("}");
 }
 
 fn emit_self_param(recv: &SelfParam, p: &mut Printer) {
@@ -406,7 +440,9 @@ fn emit_self_param(recv: &SelfParam, p: &mut Printer) {
 fn emit_struct(s: &StructDef, p: &mut Printer) {
     p.word("struct ");
     emit_ident(&s.ident, p);
-    emit_generic_params(&s.generics.params, p);
+    // Struct/enum/type-alias have no head box to indent a wrapped `<…>`, so their generics stay
+    // inline (wrapping these is out of scope and would land at the wrong column).
+    emit_generic_params_inner(&s.generics.params, false, p);
     match &s.body {
         VariantData::Unit => {
             emit_where(s.generics.where_clause.as_ref(), p);
@@ -466,7 +502,7 @@ fn emit_field(field: &FieldDef, p: &mut Printer) {
 fn emit_enum(e: &EnumDef, p: &mut Printer) {
     p.word("enum ");
     emit_ident(&e.ident, p);
-    emit_generic_params(&e.generics.params, p);
+    emit_generic_params_inner(&e.generics.params, false, p);
     emit_where(e.generics.where_clause.as_ref(), p);
     if e.variants.is_empty() {
         p.word(" {}");
@@ -511,7 +547,7 @@ fn emit_variant(variant: &Variant, p: &mut Printer) {
 fn emit_type_alias(t: &TypeAlias, p: &mut Printer) {
     p.word("type ");
     emit_ident(&t.ident, p);
-    emit_generic_params(&t.generics.params, p);
+    emit_generic_params_inner(&t.generics.params, false, p);
     emit_where(t.generics.where_clause.as_ref(), p);
     if let Some(ty) = &t.ty {
         p.word(" = ");
@@ -630,6 +666,112 @@ fn emit_attr(attr: &Attribute, p: &mut Printer) {
 }
 
 fn emit_fn(f: &Fn, p: &mut Printer) {
+    // A block-bodied fn nests its signature in a head box (see `emit_head_signature`): the
+    // signature box closes right after `{`, which resolves its wrappable collapse boxes before
+    // the body's hardbreaks reach the look-ahead buffer. A braceless fn declaration has no
+    // hardbreak to overflow that buffer, so its signature box can close normally.
+    match &f.body {
+        Some(body) => emit_head_signature(
+            p,
+            |p| emit_fn_sig(f, p),
+            f.generics.where_clause.as_ref(),
+            body.stmts.is_empty(),
+            |p| emit_block_stmts(body, p),
+        ),
+        None => {
+            // A braceless declaration has no head box, so its own box supplies the one-level
+            // indent for wrapped params/generics (offset = indent); short decls stay inline.
+            p.cbox();
+            emit_fn_sig(f, p);
+            emit_where(f.generics.where_clause.as_ref(), p);
+            p.word(";");
+            p.end();
+        }
+    }
+}
+
+/// Emits a block-bodied item as a head box enclosing the signature, structured so the signature
+/// box closes (the depth bump) before any body hardbreak overflows the look-ahead buffer.
+///
+/// Layout for `sig where { content }`:
+/// * a HEAD box (offset = one indent) gives the body content its indentation;
+/// * a SIGNATURE box (offset 0) holds `sig` (modifiers/name/generics/params/return type) and
+///   closes right after the return type — that close finalises the wrappable generic/param
+///   boxes *before* the where-clause or body can overflow the look-ahead buffer, so those boxes
+///   break only on their own width, never on the width of what follows them;
+/// * a WHERE/BRACE box (offset 0) then holds the `where` clause and the opening `{`. It stays
+///   inline (` where A: X {`, or just ` {`) when it fits, and otherwise breaks consistently:
+///   `where` and `{` out-dent to the base column, each predicate sits on its own line at one
+///   indent. Keeping the brace in this box is what lets `{` follow the signature on a wide
+///   where-clause without being pulled onto its own line in the common (fitting) case;
+/// * `content` emits hardbreak-led items *inside* the HEAD box (no new box);
+/// * a dedent break returns to the base indent for the closing `}`.
+///
+/// An empty body prints ` {}` with no hardbreak path.
+fn emit_head_signature(
+    p: &mut Printer,
+    sig: impl FnOnce(&mut Printer),
+    where_clause: Option<&WhereClause>,
+    is_empty: bool,
+    content: impl FnOnce(&mut Printer),
+) {
+    p.cbox();
+    p.cbox0();
+    sig(p);
+    p.end();
+    if is_empty {
+        emit_head_where(where_clause, p);
+        p.word(" {}");
+        p.end();
+        return;
+    }
+    p.cbox0();
+    emit_head_where(where_clause, p);
+    p.dedent_space();
+    p.word("{");
+    p.end();
+    content(p);
+    p.dedent_break();
+    p.word("}");
+    p.end();
+}
+
+/// Emits the `where` clause inside a head item's WHERE/BRACE box: a leading break that out-dents
+/// `where` to the base column, then each predicate on its own line at one indent when the box
+/// breaks (inline `where A: X, B: Y` when it fits). Emits nothing when there is no clause.
+fn emit_head_where(where_clause: Option<&WhereClause>, p: &mut Printer) {
+    let Some(wc) = where_clause else { return };
+    if wc.predicates.is_empty() {
+        return;
+    }
+    p.dedent_space();
+    p.word("where");
+    p.space();
+    for (i, pred) in wc.predicates.iter().enumerate() {
+        if i > 0 {
+            p.word(",");
+            p.space();
+        }
+        emit_where_predicate(pred, p);
+    }
+}
+
+/// Emits a block's statements (with leading/trailing comments), each hardbreak-led, *without*
+/// opening a box — the caller's head box supplies the indentation. Used for fn bodies under
+/// [`emit_head_signature`].
+fn emit_block_stmts(block: &Block, p: &mut Printer) {
+    for stmt in &block.stmts {
+        p.hardbreak();
+        emit_leading_comments(stmt.span.lo, p);
+        emit_stmt(stmt, p);
+        emit_trailing_comments(stmt.span.hi, p);
+    }
+}
+
+/// Emits a fn signature up to the return type (modifiers, `fn name`, generics, the parameter
+/// list, return type) — but *not* the where-clause, which the caller emits after this box
+/// closes so a wide where-clause cannot force the parameter list to wrap.
+fn emit_fn_sig(f: &Fn, p: &mut Printer) {
     if f.is_const {
         p.word("const ");
     }
@@ -650,7 +792,25 @@ fn emit_fn(f: &Fn, p: &mut Printer) {
     p.word("fn ");
     emit_ident(&f.ident, p);
     emit_generic_params(&f.generics.params, p);
+    emit_fn_params(f, p);
+    if let Some(output) = &f.output {
+        p.word(" -> ");
+        emit_type(output, p);
+    }
+}
+
+/// Emits the `(…)` parameter list, wrapping one parameter per line when the signature exceeds
+/// `max_width`. The optional `self` receiver is the first element.
+fn emit_fn_params(f: &Fn, p: &mut Printer) {
+    // An empty list prints `()` with no breakable box, so a long fn name alone can never force a
+    // blank line between the parentheses.
+    if f.receiver.is_none() && f.inputs.is_empty() {
+        p.word("()");
+        return;
+    }
     p.word("(");
+    p.cbox0();
+    p.zerobreak();
     let mut first = true;
     if let Some(recv) = &f.receiver {
         emit_self_param(recv, p);
@@ -658,24 +818,15 @@ fn emit_fn(f: &Fn, p: &mut Printer) {
     }
     for param in &f.inputs {
         if !first {
-            p.word(", ");
+            p.word(",");
+            p.space();
         }
         first = false;
         emit_param(param, p);
     }
+    p.dedent_break();
+    p.end();
     p.word(")");
-    if let Some(output) = &f.output {
-        p.word(" -> ");
-        emit_type(output, p);
-    }
-    emit_where(f.generics.where_clause.as_ref(), p);
-    match &f.body {
-        Some(body) => {
-            p.word(" ");
-            emit_block(body, p);
-        }
-        None => p.word(";"),
-    }
 }
 
 fn emit_lifetime(lt: &Lifetime, p: &mut Printer) {
@@ -683,31 +834,56 @@ fn emit_lifetime(lt: &Lifetime, p: &mut Printer) {
     p.word(lt.ident.name.as_str());
 }
 
-fn emit_generic_params(params: &[GenericParam], p: &mut Printer) {
+/// Emits a `<…>` generic-parameter list. When `wrap` is set, the list is a collapse box that
+/// breaks one parameter per line if the construct exceeds `max_width`; otherwise the list is
+/// emitted inline with hard `, ` separators (used inside `for<'a>` binders, which never wrap).
+fn emit_generic_params_inner(params: &[GenericParam], wrap: bool, p: &mut Printer) {
     if params.is_empty() {
         return;
     }
     p.word("<");
+    if wrap {
+        p.cbox0();
+        p.zerobreak();
+    }
     for (i, param) in params.iter().enumerate() {
         if i > 0 {
-            p.word(", ");
-        }
-        match &param.kind {
-            GenericParamKind::Lifetime(lt) => emit_lifetime(lt, p),
-            GenericParamKind::Type(ident) => emit_ident(ident, p),
-            GenericParamKind::Const(ident, ty) => {
-                p.word("const ");
-                emit_ident(ident, p);
-                p.word(": ");
-                emit_type(ty, p);
+            if wrap {
+                p.word(",");
+                p.space();
+            } else {
+                p.word(", ");
             }
         }
-        if !param.bounds.is_empty() {
-            p.word(": ");
-            emit_bounds(&param.bounds, p);
-        }
+        emit_generic_param(param, p);
+    }
+    if wrap {
+        p.dedent_break();
+        p.end();
     }
     p.word(">");
+}
+
+fn emit_generic_param(param: &GenericParam, p: &mut Printer) {
+    match &param.kind {
+        GenericParamKind::Lifetime(lt) => emit_lifetime(lt, p),
+        GenericParamKind::Type(ident) => emit_ident(ident, p),
+        GenericParamKind::Const(ident, ty) => {
+            p.word("const ");
+            emit_ident(ident, p);
+            p.word(": ");
+            emit_type(ty, p);
+        }
+    }
+    if !param.bounds.is_empty() {
+        p.word(": ");
+        emit_bounds(&param.bounds, p);
+    }
+}
+
+/// Emits a wrappable `<…>` generic-parameter list (one parameter per line when wide).
+fn emit_generic_params(params: &[GenericParam], p: &mut Printer) {
+    emit_generic_params_inner(params, true, p);
 }
 
 fn emit_bounds(bounds: &[GenericBound], p: &mut Printer) {
@@ -734,10 +910,13 @@ fn emit_for_binder(params: &[GenericParam], p: &mut Printer) {
         return;
     }
     p.word("for");
-    emit_generic_params(params, p);
+    emit_generic_params_inner(params, false, p);
     p.word(" ");
 }
 
+/// Emits an inline `where` clause ` where A: X, B: Y` with hard `, ` separators. Used for items
+/// without a head box (struct/enum/type-alias and braceless fn declarations); fn/impl/trait
+/// block bodies wrap their where-clause through [`emit_head_where`] instead.
 fn emit_where(where_clause: Option<&WhereClause>, p: &mut Printer) {
     let Some(wc) = where_clause else { return };
     if wc.predicates.is_empty() {
@@ -1628,5 +1807,117 @@ mod tests {
                 kind: ItemKind::Fn(Box::new(f)),
             }],
         }
+    }
+}
+
+/// Width-aware wrapping of signature lists (parameters, generic parameters, where-clauses).
+/// These exercise the round-trip property end-to-end via the parser (a dev-dependency): a
+/// signature wider than `max_width` must wrap, every wrapped line must stay within the margin,
+/// and re-parsing the wrapped output must yield the original AST. Short signatures must not wrap.
+#[cfg(test)]
+mod wrapping_tests {
+    use super::*;
+    use ferrugo_common::Edition;
+    use ferrugo_parser::parse_item;
+
+    fn parse(src: &str) -> Item {
+        let parsed = parse_item(src, Edition::Edition2024);
+        assert!(!parsed.has_errors(), "parse {src:?}: {:?}", parsed.diagnostics);
+        parsed.node
+    }
+
+    /// Renders `src`, asserts every line is within the margin, and asserts the output re-parses
+    /// to the same AST. Returns the rendered string for further per-case assertions.
+    fn render_checked(src: &str) -> String {
+        let item = parse(src);
+        let out = to_string(&item, &Config::default());
+        for line in out.lines() {
+            assert!(line.chars().count() <= Config::default().max_width, "line over margin:\n{out}");
+        }
+        let reparsed = parse_item(&out, Edition::Edition2024);
+        assert!(!reparsed.has_errors(), "wrapped output did not re-parse:\n{out}");
+        assert_eq!(item, reparsed.node, "wrapping changed the AST:\nIN:  {src}\nOUT:\n{out}");
+        out
+    }
+
+    #[test]
+    fn short_signatures_do_not_wrap() {
+        // Each of these fits within 100 columns and must stay on one line, byte for byte.
+        assert_eq!(to_string(&parse("fn add(a: i32, b: i32) -> i32 { a + b }"), &Config::default()),
+            "fn add(a: i32, b: i32) -> i32 {\n    a + b\n}");
+        assert_eq!(to_string(&parse("fn empty() {}"), &Config::default()), "fn empty() {}");
+        assert_eq!(to_string(&parse("fn decl();"), &Config::default()), "fn decl();");
+        assert_eq!(to_string(&parse("fn g<T>(x: T) -> T { x }"), &Config::default()),
+            "fn g<T>(x: T) -> T {\n    x\n}");
+        // A short where-clause stays inline on the signature line.
+        assert_eq!(to_string(&parse("fn w<T>(x: T) where T: Clone { x }"), &Config::default()),
+            "fn w<T>(x: T) where T: Clone {\n    x\n}");
+    }
+
+    #[test]
+    fn wide_parameter_list_wraps_one_per_line() {
+        let out = render_checked(
+            "fn really_long_function_name(alpha_param: TypeAlpha, beta_param: TypeBeta, \
+             gamma_param: TypeGamma, delta_param: TypeDelta) -> ReturnType { body() }",
+        );
+        assert!(out.contains("really_long_function_name(\n"), "params did not wrap:\n{out}");
+        // One parameter per line, indented one level, closing paren out-dented to the base.
+        assert!(out.contains("\n    alpha_param: TypeAlpha,\n"), "param indent wrong:\n{out}");
+        assert!(out.contains("\n) -> ReturnType {"), "closing paren not out-dented:\n{out}");
+    }
+
+    #[test]
+    fn wide_generic_parameter_list_wraps() {
+        let out = render_checked(
+            "fn convert<FromTypeParameter, IntoTypeParameter, ErrorTypeParameter, ExtraTypeParameter>\
+             (input: FromTypeParameter) -> IntoTypeParameter { go() }",
+        );
+        assert!(out.contains("convert<\n"), "generics did not wrap:\n{out}");
+        assert!(out.contains("\n    FromTypeParameter,\n"), "generic indent wrong:\n{out}");
+    }
+
+    #[test]
+    fn wide_where_clause_breaks_where_and_predicates() {
+        let out = render_checked(
+            "fn f(x: i32) where Taaaaaaaaaaaaaaaaaaaaaaaaaa: BoundOne, \
+             Ubbbbbbbbbbbbbbbbbbbbbbbbbbb: BoundTwo, Vcccccccccccccccccc: BoundThree { x() }",
+        );
+        // `where` on its own line at the base column; predicates indented one level; `{` at base.
+        assert!(out.contains("\nwhere\n"), "where did not break onto its own line:\n{out}");
+        assert!(out.contains("\n    Taaaaaaaaaaaaaaaaaaaaaaaaaa: BoundOne,\n"), "predicate indent wrong:\n{out}");
+        assert!(out.contains("\n{\n"), "opening brace not at base column:\n{out}");
+    }
+
+    #[test]
+    fn wide_method_with_self_receiver_wraps() {
+        let out = render_checked(
+            "impl Service { fn handle(&self, request_argument: RequestType, response_argument: \
+             ResponseType, context_argument: ContextType) -> Outcome { run() } }",
+        );
+        // The receiver is the first wrapped element.
+        assert!(out.contains("fn handle(\n"), "method params did not wrap:\n{out}");
+        assert!(out.contains("&self,\n"), "self receiver not first wrapped element:\n{out}");
+    }
+
+    #[test]
+    fn wide_impl_and_trait_headers_keep_body_indented() {
+        // A wide trait header wraps its generics while its items stay correctly indented.
+        let out = render_checked(
+            "trait Repository<EntityTypeParameter, IdentifierTypeParameter, ErrorTypeParameter, \
+             QueryTypeParameter, FilterTypeParameter> { fn find(id: IdentifierTypeParameter); }",
+        );
+        assert!(out.contains("Repository<\n"), "trait generics did not wrap:\n{out}");
+        assert!(out.contains("\n    fn find("), "trait item not indented one level:\n{out}");
+    }
+
+    #[test]
+    fn braceless_declaration_wraps_and_indents_params() {
+        let out = render_checked(
+            "fn declaration_with_many_parameters(alpha: TypeA, beta: TypeB, gamma: TypeC, \
+             delta: TypeD, epsilon: TypeE);",
+        );
+        assert!(out.contains("declaration_with_many_parameters(\n"), "decl params did not wrap:\n{out}");
+        assert!(out.contains("\n    alpha: TypeA,\n"), "decl param indent wrong:\n{out}");
+        assert!(out.trim_end().ends_with(");"), "braceless decl must end with `);`:\n{out}");
     }
 }

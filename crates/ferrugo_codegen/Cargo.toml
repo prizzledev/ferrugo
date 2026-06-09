@@ -12,6 +12,9 @@ ferrugo_ast.workspace = true
 ferrugo_common.workspace = true
 smallvec.workspace = true
 
+[dev-dependencies]
+ferrugo_parser.workspace = true
+
 [features]
 default = []
 # Records output-offset → source-span mappings during emission (see `to_string_mapped`).
