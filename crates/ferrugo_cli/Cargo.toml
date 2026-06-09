@@ -1,0 +1,19 @@
+[package]
+name = "ferrugo_cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The ferrugo command-line tool: format, check, and inspect Rust source."
+
+[[bin]]
+name = "ferrugo"
+path = "src/main.rs"
+
+[dependencies]
+ferrugo.workspace = true
+ferrugo_common.workspace = true
+
+[lints]
+workspace = true

@@ -10,6 +10,7 @@ members = [
     "crates/ferrugo_codegen",
     "crates/ferrugo_testkit",
     "crates/ferrugo",
+    "crates/ferrugo_cli",
 ]
 
 [workspace.package]
