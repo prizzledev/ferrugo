@@ -241,6 +241,50 @@ mod tests {
     }
 
     #[test]
+    fn hrtb_round_trips() {
+        // `for<'a>` binders in bare-fn types, bounds, and where-clauses.
+        assert_round_trips("for<'a> fn(&'a u8)", parse_type);
+        assert_round_trips("for<'a> fn(&'a u8) -> &'a u8", parse_type);
+        assert_round_trips("for<'a, 'b> fn(&'a u8, &'b u8)", parse_type);
+        for src in [
+            "fn f<T>() where T: for<'a> Trait<&'a u8> {}",
+            "fn g<F: for<'a> Fn(&'a u8)>(f: F) {}",
+            "type B = Box<dyn for<'a> Fn(&'a u8) -> &'a u8>;",
+        ] {
+            assert_round_trips(src, parse_item);
+        }
+    }
+
+    #[test]
+    fn extern_round_trips_byte_identical() {
+        // abi-tagged fns, bare extern fns, and extern crate aliases re-emit verbatim.
+        for src in [
+            "extern \"C\" fn h() {}",
+            "extern \"system\" fn s() {}",
+            "extern fn bare() {}",
+            "extern \"C\" fn decl();",
+            "extern crate a;",
+            "extern crate a as b;",
+            "unsafe extern \"C\" fn risky() {}",
+        ] {
+            let item = parse_item(src).unwrap_or_else(|e| panic!("parse {src:?}: {e:?}"));
+            assert_eq!(to_string(&item), src, "extern item did not round-trip");
+        }
+    }
+
+    #[test]
+    fn extern_block_round_trips_structurally() {
+        // A foreign block of declarations (item-list layout is the Oppen phase's concern).
+        for src in [
+            "extern \"C\" { fn g(); static S: i32; }",
+            "extern { fn n(); }",
+            "unsafe extern \"C\" { fn u(); }",
+        ] {
+            assert_round_trips(src, parse_item);
+        }
+    }
+
+    #[test]
     fn attribute_args_round_trip_byte_identical() {
         // The `args` capture must reproduce delimited, name-value, and bare attributes verbatim.
         for src in [

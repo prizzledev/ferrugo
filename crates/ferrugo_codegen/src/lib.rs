@@ -16,7 +16,8 @@
 
 use ferrugo_ast::{
     Arm, AttrStyle, Attribute, Block, Closure, ClosureParam, ConstItem, Crate, EnumDef, Expr, ExprKind,
-    FieldDef, FieldExpr, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind,
+    ExternCrate, FieldDef, FieldExpr, FieldPat, Fn, ForeignMod, GenericArg, GenericArgs, GenericBound,
+    GenericParam, GenericParamKind,
     Ident, ImplItem, Item, ItemKind, MacCall, MacDelim,
     Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, SelfParam, StaticItem, Stmt, StmtKind,
     RangeLimits, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant,
@@ -203,6 +204,8 @@ fn emit_item(item: &Item, p: &mut Printer) {
         ItemKind::Mod(m) => emit_mod(m, p),
         ItemKind::Impl(i) => emit_impl(i, p),
         ItemKind::Trait(t) => emit_trait(t, p),
+        ItemKind::ForeignMod(fm) => emit_foreign_mod(fm, p),
+        ItemKind::ExternCrate(ec) => emit_extern_crate(ec, p),
         ItemKind::MacCall(mac) => {
             emit_mac_call(mac, p);
             if !matches!(mac.delim, MacDelim::Brace) {
@@ -444,6 +447,28 @@ fn emit_static(s: &StaticItem, p: &mut Printer) {
     p.word(";");
 }
 
+fn emit_foreign_mod(fm: &ForeignMod, p: &mut Printer) {
+    p.word("extern");
+    if let Some(abi) = &fm.abi {
+        if !abi.as_str().is_empty() {
+            p.word(" \"");
+            p.word(abi.as_str());
+            p.word("\"");
+        }
+    }
+    emit_braced_items(&fm.items, p);
+}
+
+fn emit_extern_crate(ec: &ExternCrate, p: &mut Printer) {
+    p.word("extern crate ");
+    emit_ident(&ec.ident, p);
+    if let Some(rename) = &ec.rename {
+        p.word(" as ");
+        emit_ident(rename, p);
+    }
+    p.word(";");
+}
+
 fn emit_mod(m: &ModItem, p: &mut Printer) {
     p.word("mod ");
     emit_ident(&m.ident, p);
@@ -514,6 +539,14 @@ fn emit_fn(f: &Fn, p: &mut Printer) {
     if f.is_unsafe {
         p.word("unsafe ");
     }
+    if let Some(abi) = &f.abi {
+        p.word("extern ");
+        if !abi.as_str().is_empty() {
+            p.word("\"");
+            p.word(abi.as_str());
+            p.word("\" ");
+        }
+    }
     p.word("fn ");
     emit_ident(&f.ident, p);
     emit_generic_params(&f.generics.params, p);
@@ -583,7 +616,8 @@ fn emit_bounds(bounds: &[GenericBound], p: &mut Printer) {
             p.word(" + ");
         }
         match bound {
-            GenericBound::Trait(maybe, path) => {
+            GenericBound::Trait(maybe, binder, path) => {
+                emit_for_binder(binder, p);
                 if *maybe {
                     p.word("?");
                 }
@@ -592,6 +626,16 @@ fn emit_bounds(bounds: &[GenericBound], p: &mut Printer) {
             GenericBound::Outlives(lt) => emit_lifetime(lt, p),
         }
     }
+}
+
+/// Emits a higher-ranked binder `for<'a> ` (with the trailing space), or nothing when empty.
+fn emit_for_binder(params: &[GenericParam], p: &mut Printer) {
+    if params.is_empty() {
+        return;
+    }
+    p.word("for");
+    emit_generic_params(params, p);
+    p.word(" ");
 }
 
 fn emit_where(where_clause: Option<&WhereClause>, p: &mut Printer) {
@@ -851,7 +895,8 @@ fn emit_type(ty: &Type, p: &mut Printer) {
             p.word("impl ");
             emit_bounds(bounds, p);
         }
-        TypeKind::BareFn(inputs, output) => {
+        TypeKind::BareFn(binder, inputs, output) => {
+            emit_for_binder(binder, p);
             p.word("fn(");
             for (i, input) in inputs.iter().enumerate() {
                 if i > 0 {
@@ -1390,6 +1435,7 @@ mod tests {
             is_const: false,
             is_async: false,
             is_unsafe: false,
+            abi: None,
             ident: mk_ident("add"),
             generics: ferrugo_ast::Generics::default(),
             receiver: None,

@@ -8,7 +8,8 @@
 use ferrugo_ast::{
     Arm, AttrStyle, Attribute, BinOp, BinOpKind, BindingMode, Block, Closure, ClosureParam, ConstItem, Crate,
     EnumDef,
-    Expr, ExprKind, FieldDef, FieldExpr, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam,
+    Expr, ExprKind, ExternCrate, FieldDef, FieldExpr, FieldPat, Fn, ForeignMod, GenericArg, GenericArgs,
+    GenericBound, GenericParam,
     GenericParamKind, Generics, Ident,
     ImplItem, Item, ItemKind, Lifetime, Lit, LitKind, Local, MacCall, MacDelim, MacroDef, ModItem, Param, Pat,
     PatKind, Path, PathSegment,
@@ -314,6 +315,11 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
             ItemKind::Fn(Box::new(self.parse_fn(is_const, is_async, is_unsafe)))
+        } else if matches!(following, Tk::Ident(a) if a == *kw::EXTERN) {
+            for _ in 0..n {
+                self.bump();
+            }
+            self.parse_extern_item(is_const, is_async, is_unsafe)
         } else if is_unsafe && matches!(following, Tk::Ident(a) if a == *kw::TRAIT) {
             self.bump(); // `unsafe`
             ItemKind::Trait(Box::new(self.parse_trait(true)))
@@ -370,6 +376,56 @@ impl<'a> Parser<'a> {
             ItemKind::Err
         };
         Item { span: self.span_from(lo), attrs, vis, kind }
+    }
+
+    /// Parses an `extern` item once the qualifiers are consumed and `extern` is current:
+    /// `extern crate ..`, an `extern "abi"? { .. }` foreign block, or an `extern "abi"? fn`.
+    fn parse_extern_item(&mut self, is_const: bool, is_async: bool, is_unsafe: bool) -> ItemKind {
+        self.eat_keyword(*kw::EXTERN);
+        if self.at_keyword(*kw::CRATE) {
+            return ItemKind::ExternCrate(Box::new(self.parse_extern_crate()));
+        }
+        // An optional ABI string literal: `extern "C"`.
+        let abi = if let Tk::Literal(lit) = self.cur().kind.clone() {
+            if matches!(lit.kind, LexLitKind::Str) {
+                self.bump();
+                Some(lit.symbol)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if self.at_keyword(*kw::FN) {
+            // `extern "C" fn` / bare `extern fn` (implicit ABI, recorded as the empty atom).
+            let mut f = self.parse_fn(is_const, is_async, is_unsafe);
+            f.abi = Some(abi.unwrap_or(*kw::EMPTY));
+            ItemKind::Fn(Box::new(f))
+        } else {
+            ItemKind::ForeignMod(Box::new(self.parse_foreign_mod(abi)))
+        }
+    }
+
+    fn parse_extern_crate(&mut self) -> ExternCrate {
+        self.eat_keyword(*kw::CRATE);
+        let ident = self.parse_ident();
+        let rename = if self.eat_keyword(*kw::AS) { Some(self.parse_ident()) } else { None };
+        self.eat(&Tk::Semi);
+        ExternCrate { ident, rename }
+    }
+
+    fn parse_foreign_mod(&mut self, abi: Option<Atom>) -> ForeignMod {
+        self.expect(&Tk::OpenBrace);
+        let mut items = Vec::new();
+        while !self.check(&Tk::CloseBrace) && !self.at_eof() {
+            let before = self.pos;
+            items.push(self.parse_item());
+            if self.pos == before {
+                self.bump();
+            }
+        }
+        self.expect(&Tk::CloseBrace);
+        ForeignMod { abi, items }
     }
 
     // ---- generics --------------------------------------------------------------------
@@ -437,12 +493,37 @@ impl<'a> Parser<'a> {
             let span = self.span_from(lo);
             return Some(GenericBound::Outlives(Lifetime { span, ident: Ident { name, span, is_raw: false } }));
         }
+        // An optional higher-ranked binder `for<'a>` precedes the trait path.
+        let binder = self.parse_opt_for_binder();
         // A relaxed bound `?Trait` (e.g. `?Sized`).
         let maybe = self.eat(&Tk::Question);
         if matches!(self.cur().kind, Tk::Ident(_) | Tk::RawIdent(_)) {
-            return Some(GenericBound::Trait(maybe, self.parse_path(PathStyle::Type)));
+            return Some(GenericBound::Trait(maybe, binder, self.parse_path(PathStyle::Type)));
         }
         None
+    }
+
+    /// Parses an optional higher-ranked binder `for<'a, 'b>`, returning the bound lifetime
+    /// parameters (empty when no `for` is present).
+    fn parse_opt_for_binder(&mut self) -> Vec<GenericParam> {
+        if !(self.at_keyword(*kw::FOR) && matches!(self.peek_kind(1), Tk::Lt)) {
+            return Vec::new();
+        }
+        self.bump(); // `for`
+        self.bump(); // `<`
+        let mut params = Vec::new();
+        while !self.at_gt() && !self.at_eof() {
+            let before = self.pos;
+            params.push(self.parse_generic_param());
+            if self.pos == before && self.pending.is_none() {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect_gt();
+        params
     }
 
     fn parse_opt_where(&mut self) -> Option<WhereClause> {
@@ -482,7 +563,7 @@ impl<'a> Parser<'a> {
     fn at_item_start(&self) -> bool {
         [
             *kw::FN, *kw::STRUCT, *kw::ENUM, *kw::TYPE, *kw::CONST, *kw::STATIC, *kw::USE, *kw::MOD,
-            *kw::IMPL, *kw::TRAIT, *kw::PUB, *kw::ASYNC, *kw::UNSAFE,
+            *kw::IMPL, *kw::TRAIT, *kw::PUB, *kw::ASYNC, *kw::UNSAFE, *kw::EXTERN,
         ]
         .iter()
         .any(|&k| self.at_keyword(k))
@@ -795,7 +876,7 @@ impl<'a> Parser<'a> {
             self.eat(&Tk::Semi);
             None
         };
-        Fn { is_const, is_async, is_unsafe, ident, generics, receiver, inputs, output, body }
+        Fn { is_const, is_async, is_unsafe, abi: None, ident, generics, receiver, inputs, output, body }
     }
 
     fn parse_param(&mut self) -> Param {
@@ -1190,7 +1271,10 @@ impl<'a> Parser<'a> {
                 self.bump();
                 TypeKind::ImplTrait(self.parse_bounds())
             }
-            Tk::Ident(a) if a == *kw::FN => self.parse_bare_fn_type(),
+            Tk::Ident(a) if a == *kw::FN => self.parse_bare_fn_type(Vec::new()),
+            Tk::Ident(a) if a == *kw::FOR && matches!(self.peek_kind(1), Tk::Lt) => {
+                self.parse_for_prefixed_type()
+            }
             Tk::Ident(_) | Tk::RawIdent(_) => TypeKind::Path(self.parse_path(PathStyle::Type)),
             Tk::OpenParen => self.parse_tuple_or_paren_type(),
             Tk::And | Tk::AndAnd => self.parse_ref_type(),
@@ -1244,7 +1328,7 @@ impl<'a> Parser<'a> {
         kind
     }
 
-    fn parse_bare_fn_type(&mut self) -> TypeKind {
+    fn parse_bare_fn_type(&mut self, binder: Vec<GenericParam>) -> TypeKind {
         self.eat_keyword(*kw::FN);
         self.expect(&Tk::OpenParen);
         let mut inputs = Vec::new();
@@ -1260,7 +1344,25 @@ impl<'a> Parser<'a> {
         }
         self.expect(&Tk::CloseParen);
         let output = if self.eat(&Tk::RArrow) { Some(Box::new(self.parse_type())) } else { None };
-        TypeKind::BareFn(inputs, output)
+        TypeKind::BareFn(binder, inputs, output)
+    }
+
+    /// Parses a type that opens with a higher-ranked binder: `for<'a> fn(&'a u8)` (a bare
+    /// function pointer) or `for<'a> Trait<&'a u8>` (a higher-ranked trait object).
+    fn parse_for_prefixed_type(&mut self) -> TypeKind {
+        let binder = self.parse_opt_for_binder();
+        if self.at_keyword(*kw::FN) {
+            return self.parse_bare_fn_type(binder);
+        }
+        // `for<'a> Trait + ..`: a (bare) trait object whose first bound carries the binder.
+        let mut bounds = vec![GenericBound::Trait(false, binder, self.parse_path(PathStyle::Type))];
+        while self.eat(&Tk::Plus) {
+            match self.parse_opt_bound() {
+                Some(bound) => bounds.push(bound),
+                None => break,
+            }
+        }
+        TypeKind::TraitObject(bounds)
     }
 
     /// Parses an optional loop label (`'name`, without a trailing `:`).

@@ -193,8 +193,9 @@ mod node {
         TraitObject(Vec<GenericBound>),
         /// An `impl Trait + Send` type.
         ImplTrait(Vec<GenericBound>),
-        /// A bare function pointer `fn(A, B) -> C`.
-        BareFn(Vec<Type>, Option<Box<Type>>),
+        /// A bare function pointer `fn(A, B) -> C`, with an optional higher-ranked binder
+        /// (`for<'a> fn(&'a u8)`); the [`GenericParam`] list is empty when absent.
+        BareFn(Vec<GenericParam>, Vec<Type>, Option<Box<Type>>),
         /// The inferred type `_`.
         Infer,
         /// The never type `!`.
@@ -473,6 +474,10 @@ mod node {
         Mod(Box<ModItem>),
         Impl(Box<ImplItem>),
         Trait(Box<TraitItem>),
+        /// An `extern "C" { .. }` block of foreign item declarations.
+        ForeignMod(Box<ForeignMod>),
+        /// An `extern crate name;` / `extern crate name as alias;` declaration.
+        ExternCrate(Box<ExternCrate>),
         /// An item-position macro invocation, e.g. `thread_local! { .. }`.
         MacCall(Box<MacCall>),
         /// A `macro_rules! name { .. }` definition.
@@ -511,12 +516,31 @@ mod node {
         pub items: Vec<Item>,
     }
 
+    /// An `extern "C" { .. }` block: foreign function and static declarations sharing an ABI.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct ForeignMod {
+        /// The ABI string, e.g. `Some("C")`; `None` for a bare `extern { .. }`.
+        pub abi: Option<Atom>,
+        pub items: Vec<Item>,
+    }
+
+    /// An `extern crate name;` declaration, optionally renamed with `as`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct ExternCrate {
+        pub ident: Ident,
+        /// The local alias in `extern crate name as alias;`.
+        pub rename: Option<Ident>,
+    }
+
     /// A function `fn name(params) -> ret { body }`, free or as a method.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct Fn {
         pub is_const: bool,
         pub is_async: bool,
         pub is_unsafe: bool,
+        /// The `extern` ABI, if any: `Some("C")` for `extern "C" fn`, `Some("")` for a bare
+        /// `extern fn` (implicit ABI), `None` for an ordinary function.
+        pub abi: Option<Atom>,
         pub ident: Ident,
         pub generics: Generics,
         /// The `self` receiver, for methods.
@@ -560,11 +584,12 @@ mod node {
         Const(Ident, Type),
     }
 
-    /// A bound such as `Display`, `?Sized`, or `'a`. The `bool` on a trait bound is `true`
-    /// for a relaxed `?Trait` bound.
+    /// A bound such as `Display`, `?Sized`, `for<'a> Fn(&'a u8)`, or `'a`. The `bool` on a
+    /// trait bound is `true` for a relaxed `?Trait` bound; the [`GenericParam`] list is the
+    /// optional higher-ranked binder (`for<'a>`), empty when absent.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub enum GenericBound {
-        Trait(bool, Path),
+        Trait(bool, Vec<GenericParam>, Path),
         Outlives(Lifetime),
     }
 
