@@ -33,6 +33,12 @@ pub use ferrugo_lexer as lexer;
 pub use ferrugo_parser as parse;
 pub use ferrugo_visit as visit;
 
+// The quote! family. `ferrugo_quote_engine` is re-exported (and a direct dependency) so the
+// code these macros expand to can resolve its `::ferrugo_quote_engine` runtime paths.
+pub use ferrugo_quote::{quote_block, quote_expr, quote_item, quote_pat, quote_stmt, quote_type};
+#[doc(hidden)]
+pub use ferrugo_quote_engine;
+
 mod error;
 pub use error::{Error, Result};
 pub use ferrugo_parser::Parsed;

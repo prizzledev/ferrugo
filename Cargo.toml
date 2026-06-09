@@ -9,6 +9,8 @@ members = [
     "crates/ferrugo_parser",
     "crates/ferrugo_codegen",
     "crates/ferrugo_utils",
+    "crates/ferrugo_quote_engine",
+    "crates/ferrugo_quote",
     "crates/ferrugo_testkit",
     "crates/ferrugo",
     "crates/ferrugo_cli",
@@ -33,6 +35,8 @@ ferrugo_lexer = { version = "0.1.0", path = "crates/ferrugo_lexer" }
 ferrugo_parser = { version = "0.1.0", path = "crates/ferrugo_parser" }
 ferrugo_codegen = { version = "0.1.0", path = "crates/ferrugo_codegen" }
 ferrugo_utils = { version = "0.1.0", path = "crates/ferrugo_utils" }
+ferrugo_quote_engine = { version = "0.1.0", path = "crates/ferrugo_quote_engine" }
+ferrugo_quote = { version = "0.1.0", path = "crates/ferrugo_quote" }
 ferrugo_testkit = { version = "0.1.0", path = "crates/ferrugo_testkit" }
 ferrugo = { version = "0.1.0", path = "crates/ferrugo" }
 

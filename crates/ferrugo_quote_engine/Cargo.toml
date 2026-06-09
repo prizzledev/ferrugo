@@ -1,0 +1,23 @@
+[package]
+name = "ferrugo_quote_engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The expansion engine behind ferrugo's quote! macros: it dogfoods ferrugo_parser and never uses syn."
+
+[dependencies]
+ferrugo_common.workspace = true
+ferrugo_ast.workspace = true
+ferrugo_visit.workspace = true
+ferrugo_parser.workspace = true
+# Allowed for the quote crates (compile-time token plumbing); syn is NOT, by the from-scratch mandate.
+proc-macro2.workspace = true
+quote.workspace = true
+
+[dev-dependencies]
+ferrugo_codegen.workspace = true
+
+[lints]
+workspace = true

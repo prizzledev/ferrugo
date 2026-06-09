@@ -1,0 +1,17 @@
+[package]
+name = "ferrugo_quote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "quote!-style macros that build the ferrugo AST, dogfooding ferrugo_parser (no syn)."
+
+[lib]
+proc-macro = true
+
+[dependencies]
+ferrugo_quote_engine.workspace = true
+
+[lints]
+workspace = true
