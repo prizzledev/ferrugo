@@ -960,43 +960,35 @@ impl<'a> Parser<'a> {
 
     fn parse_stmt(&mut self) -> Stmt {
         let lo = self.lo();
-        if self.check(&Tk::Semi) {
+        // Outer attributes lead the statement (`#[cfg(..)] let x = ..;`). For an item-in-block
+        // they bind to the statement, which round-trips identically.
+        let attrs = self.parse_outer_attrs();
+        let kind = if self.check(&Tk::Semi) {
             self.bump();
-            return Stmt { span: self.span_from(lo), kind: StmtKind::Empty };
-        }
-        if self.at_keyword(*kw::LET) {
-            let local = self.parse_local();
-            return Stmt { span: self.span_from(lo), kind: StmtKind::Local(Box::new(local)) };
-        }
-        if self.at_item_in_block() {
-            let item = self.parse_item();
-            return Stmt { span: self.span_from(lo), kind: StmtKind::Item(Box::new(item)) };
-        }
-
-        // A statement that begins with a block-like expression (`if`, `{`, `loop`,
-        // `while`, ...) is just that expression: a following binary operator OR a `(`/`[`
-        // starts a NEW statement, so we parse the primary directly (no Pratt, no postfix).
-        if self.at_block_like_expr() {
+            StmtKind::Empty
+        } else if self.at_keyword(*kw::LET) {
+            StmtKind::Local(Box::new(self.parse_local()))
+        } else if self.at_item_in_block() {
+            StmtKind::Item(Box::new(self.parse_item()))
+        } else if self.at_block_like_expr() {
+            // A statement beginning with a block-like expression (`if`, `{`, `loop`, `while`,
+            // ...) is just that expression: a following binary operator OR a `(`/`[` starts a
+            // NEW statement, so we parse the primary directly (no Pratt, no postfix).
             let expr = self.parse_primary();
-            let kind = if self.eat(&Tk::Semi) {
-                StmtKind::Semi(Box::new(expr))
-            } else {
-                StmtKind::Expr(Box::new(expr))
-            };
-            return Stmt { span: self.span_from(lo), kind };
-        }
-
-        let expr = self.parse_expr();
-        let kind = if self.eat(&Tk::Semi) {
-            StmtKind::Semi(Box::new(expr))
-        } else if self.check(&Tk::CloseBrace) {
-            // Trailing expression: the block's value.
-            StmtKind::Expr(Box::new(expr))
+            if self.eat(&Tk::Semi) { StmtKind::Semi(Box::new(expr)) } else { StmtKind::Expr(Box::new(expr)) }
         } else {
-            self.err_expected("`;`");
-            StmtKind::Semi(Box::new(expr))
+            let expr = self.parse_expr();
+            if self.eat(&Tk::Semi) {
+                StmtKind::Semi(Box::new(expr))
+            } else if self.check(&Tk::CloseBrace) {
+                // Trailing expression: the block's value.
+                StmtKind::Expr(Box::new(expr))
+            } else {
+                self.err_expected("`;`");
+                StmtKind::Semi(Box::new(expr))
+            }
         };
-        Stmt { span: self.span_from(lo), kind }
+        Stmt { span: self.span_from(lo), attrs, kind }
     }
 
     fn parse_local(&mut self) -> Local {
@@ -1629,6 +1621,7 @@ impl<'a> Parser<'a> {
             }
             let before = self.pos;
             let field_lo = self.lo();
+            let attrs = self.parse_outer_attrs();
             let ident = self.parse_member();
             let (expr, shorthand) = if self.eat(&Tk::Colon) {
                 (Box::new(self.unrestricted(|p| p.parse_expr())), false)
@@ -1636,7 +1629,7 @@ impl<'a> Parser<'a> {
                 let path = Path::from_ident(ident.clone());
                 (Box::new(Expr::new(ExprKind::Path(path), ident.span)), true)
             };
-            fields.push(FieldExpr { span: self.span_from(field_lo), ident, expr, shorthand });
+            fields.push(FieldExpr { span: self.span_from(field_lo), attrs, ident, expr, shorthand });
             if self.pos == before {
                 self.bump();
             }
@@ -2226,6 +2219,7 @@ impl<'a> Parser<'a> {
 
     fn parse_arm(&mut self) -> Arm {
         let lo = self.lo();
+        let attrs = self.parse_outer_attrs();
         let pat = self.parse_pat();
         let guard = if self.eat_keyword(*kw::IF) { Some(Box::new(self.parse_expr())) } else { None };
         self.expect(&Tk::FatArrow);
@@ -2233,7 +2227,7 @@ impl<'a> Parser<'a> {
         // operators, so a following `(`/`[` starts the next arm rather than a call/index.
         let body = if self.at_block_like_expr() { self.parse_primary() } else { self.parse_expr() };
         self.eat(&Tk::Comma); // optional arm separator
-        Arm { span: self.span_from(lo), pat, guard, body: Box::new(body) }
+        Arm { span: self.span_from(lo), attrs, pat, guard, body: Box::new(body) }
     }
 
     fn peek_binop(&self) -> Option<BinOpKind> {

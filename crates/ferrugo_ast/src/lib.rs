@@ -382,6 +382,7 @@ mod node {
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct FieldExpr {
         pub span: Span,
+        pub attrs: Vec<Attribute>,
         pub ident: Ident,
         pub expr: Box<Expr>,
         pub shorthand: bool,
@@ -404,10 +405,11 @@ mod node {
         pub ty: Option<Type>,
     }
 
-    /// One arm of a `match`: `pat if guard => body`.
+    /// One arm of a `match`: `pat if guard => body`, optionally with outer attributes.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct Arm {
         pub span: Span,
+        pub attrs: Vec<Attribute>,
         pub pat: Pat,
         pub guard: Option<Box<Expr>>,
         pub body: Box<Expr>,
@@ -422,10 +424,11 @@ mod node {
         pub stmts: Vec<Stmt>,
     }
 
-    /// A statement.
+    /// A statement, optionally with outer attributes (`#[cfg(..)] let x = ..;`).
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct Stmt {
         pub span: Span,
+        pub attrs: Vec<Attribute>,
         pub kind: StmtKind,
     }
 

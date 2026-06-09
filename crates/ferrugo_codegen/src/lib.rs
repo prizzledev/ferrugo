@@ -787,6 +787,7 @@ fn emit_block(block: &Block, p: &mut Printer) {
 
 fn emit_stmt(stmt: &Stmt, p: &mut Printer) {
     p.map(stmt.span);
+    emit_inline_attrs(&stmt.attrs, p);
     match &stmt.kind {
         StmtKind::Local(local) => emit_local(local, p),
         StmtKind::Item(item) => emit_item(item, p),
@@ -836,6 +837,7 @@ fn emit_match(scrutinee: &Expr, arms: &[Arm], p: &mut Printer) {
 }
 
 fn emit_arm(arm: &Arm, p: &mut Printer) {
+    emit_inline_attrs(&arm.attrs, p);
     emit_pat(&arm.pat, p);
     if let Some(guard) = &arm.guard {
         p.word(" if ");
@@ -1347,6 +1349,7 @@ fn emit_struct_expr(path: &Path, fields: &[FieldExpr], base: Option<&Expr>, p: &
         if i > 0 {
             p.word(", ");
         }
+        emit_inline_attrs(&field.attrs, p);
         if field.shorthand {
             emit_ident(&field.ident, p);
         } else {
@@ -1599,7 +1602,10 @@ mod tests {
             Expr::new(ExprKind::Path(Path::from_ident(mk_ident("a"))), DUMMY_SP),
             Expr::new(ExprKind::Path(Path::from_ident(mk_ident("b"))), DUMMY_SP),
         );
-        let block = Block { span: DUMMY_SP, stmts: vec![Stmt { span: DUMMY_SP, kind: StmtKind::Expr(Box::new(body_expr)) }] };
+        let block = Block {
+            span: DUMMY_SP,
+            stmts: vec![Stmt { span: DUMMY_SP, attrs: Vec::new(), kind: StmtKind::Expr(Box::new(body_expr)) }],
+        };
         let f = Fn {
             is_const: false,
             is_async: false,

@@ -101,13 +101,13 @@ pub fn bind(name: &str) -> Pat {
 #[must_use]
 pub fn let_stmt(name: &str, init: Expr) -> Stmt {
     let local = Local { span: DUMMY_SP, pat: bind(name), ty: None, init: Some(Box::new(init)), else_block: None };
-    Stmt { span: DUMMY_SP, kind: StmtKind::Local(Box::new(local)) }
+    Stmt { span: DUMMY_SP, attrs: Vec::new(), kind: StmtKind::Local(Box::new(local)) }
 }
 
 /// A `expr;` statement.
 #[must_use]
 pub fn semi(expr: Expr) -> Stmt {
-    Stmt { span: DUMMY_SP, kind: StmtKind::Semi(Box::new(expr)) }
+    Stmt { span: DUMMY_SP, attrs: Vec::new(), kind: StmtKind::Semi(Box::new(expr)) }
 }
 
 /// A brace block from statements.

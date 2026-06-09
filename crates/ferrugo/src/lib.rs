@@ -316,6 +316,20 @@ mod tests {
     }
 
     #[test]
+    fn attributes_in_all_positions_round_trip() {
+        for src in [
+            "enum E {\n    #[cfg(test)]\n    A,\n    B,\n}",
+            "struct S {\n    #[serde(skip)]\n    a: u8,\n}",
+        ] {
+            assert_round_trips(src, parse_item);
+        }
+        // Statement, match-arm, and struct-literal-field attributes.
+        assert_round_trips("#[cfg(test)] let x = 1;", parse_stmt);
+        assert_round_trips("match x { #[cfg(a)] 1 => 2, _ => 3 }", parse_expr);
+        assert_round_trips("Foo { a: 1, #[cfg(b)] c: 2 }", parse_expr);
+    }
+
+    #[test]
     fn short_calls_never_wrap_but_wide_ones_do() {
         // A short call stays on one line …
         assert_eq!(to_string(&parse_expr("f(1, 2)").unwrap()), "f(1, 2)");
