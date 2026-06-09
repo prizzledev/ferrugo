@@ -316,6 +316,31 @@ mod tests {
     }
 
     #[test]
+    fn trailing_comments_reattach_inline() {
+        // A comment on the same line as a statement/item re-emits inline after it, not on
+        // the following line (which is what leading-only handling used to produce).
+        let out = crate::reformat("fn f() {\n    let x = 1; // note\n    g(); /* call */\n}\n").unwrap();
+        assert!(out.contains("let x = 1; // note"), "line trailing comment not inline:\n{out}");
+        assert!(out.contains("g(); /* call */"), "block trailing comment not inline:\n{out}");
+
+        let item_out = crate::reformat("fn f() {} // marker\n").unwrap();
+        assert!(item_out.contains("fn f() {} // marker"), "item trailing comment not inline:\n{item_out}");
+    }
+
+    #[test]
+    fn trailing_comment_key_aligns_with_stmt_hi() {
+        // If a statement's span ever stopped including its `;`, the trailing comment key
+        // (the preceding token's hi, just past `;`) would no longer equal stmt.span.hi and
+        // the comment would be silently dropped. This guards that alignment loudly.
+        let out = crate::reformat("fn f() {\n    do_thing(); // keep me\n}\n").unwrap();
+        assert!(out.contains("do_thing(); // keep me"), "trailing comment lost — span/key drift:\n{out}");
+
+        // A leading comment on the line *above* must still lead, not trail the previous line.
+        let out2 = crate::reformat("fn f() {\n    a();\n    // leads b\n    b();\n}\n").unwrap();
+        assert!(out2.contains("\n    // leads b\n"), "leading comment wrongly reattached:\n{out2}");
+    }
+
+    #[test]
     fn attribute_args_round_trip_byte_identical() {
         // The `args` capture must reproduce delimited, name-value, and bare attributes verbatim.
         for src in [

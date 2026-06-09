@@ -74,6 +74,9 @@ pub fn tokenize(
         // Rust source averages a few bytes per token; pre-sizing avoids reallocations.
         tokens: Vec::with_capacity(src.len() / 4 + 16),
         pending_leading: Vec::new(),
+        prev_hi: start_pos,
+        // A comment before any token (or after a line break) is leading, not trailing.
+        saw_newline: true,
     };
     lexer.run();
     lexer.tokens
@@ -87,6 +90,10 @@ struct Lexer<'a> {
     comments: &'a dyn Comments,
     tokens: Vec<Token>,
     pending_leading: Vec<Comment>,
+    /// The `hi` of the most recently pushed real token — the key a trailing comment attaches to.
+    prev_hi: BytePos,
+    /// Whether a line break has been seen since the last real token (so the next comment leads).
+    saw_newline: bool,
 }
 
 impl Lexer<'_> {
@@ -101,6 +108,9 @@ impl Lexer<'_> {
 
             if is_whitespace(c) {
                 self.cursor.eat_while(is_whitespace);
+                if !self.saw_newline && self.text_between(start, self.cursor.pos()).contains(is_line_break) {
+                    self.saw_newline = true;
+                }
                 continue;
             }
             if c == '/' && self.cursor.second() == '/' {
@@ -133,7 +143,22 @@ impl Lexer<'_> {
                 self.comments.add_leading(start, comment);
             }
         }
-        self.tokens.push(Token::new(kind, Span::new(start, self.cursor.pos())));
+        let hi = self.cursor.pos();
+        self.tokens.push(Token::new(kind, Span::new(start, hi)));
+        self.prev_hi = hi;
+        self.saw_newline = false;
+    }
+
+    /// Files a comment as leading on the next token, or — when it sits on the same line as
+    /// the preceding token — as trailing on that token.
+    fn record_comment(&mut self, mut comment: Comment) {
+        if self.saw_newline {
+            comment.placement = CommentPlacement::Leading;
+            self.pending_leading.push(comment);
+        } else {
+            comment.placement = CommentPlacement::Trailing;
+            self.comments.add_trailing(self.prev_hi, comment);
+        }
     }
 
     fn text_between(&self, lo: BytePos, hi: BytePos) -> &str {
@@ -513,7 +538,7 @@ impl Lexer<'_> {
         self.cursor.eat_while(|c| c != '\n');
         let text = self.atom_between(content_start, self.cursor.pos());
         let span = Span::new(start, self.cursor.pos());
-        self.pending_leading.push(Comment {
+        self.record_comment(Comment {
             kind: CommentKind::Line,
             doc,
             placement: CommentPlacement::Leading,
@@ -564,7 +589,7 @@ impl Lexer<'_> {
         }
         let text = self.atom_between(content_start, content_end);
         let span = Span::new(start, self.cursor.pos());
-        self.pending_leading.push(Comment {
+        self.record_comment(Comment {
             kind: CommentKind::Block,
             doc,
             placement: CommentPlacement::Leading,
@@ -572,6 +597,12 @@ impl Lexer<'_> {
             span,
         });
     }
+}
+
+/// Whether `c` is a line terminator (LF/CR plus the Unicode VT, FF, NEL, LS, PS forms),
+/// any of which separates a trailing comment from the next line's leading comment.
+fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}')
 }
 
 fn is_whitespace(c: char) -> bool {

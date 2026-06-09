@@ -152,6 +152,18 @@ fn emit_leading_comments(pos: BytePos, p: &mut Printer) {
     }
 }
 
+/// Drains and emits the trailing comments recorded at `pos`, inline after the just-emitted
+/// node and before the next line break, as ` // text` / ` /* text */`.
+fn emit_trailing_comments(pos: BytePos, p: &mut Printer) {
+    let list = p.comments.as_ref().and_then(|c| c.take_trailing(pos));
+    if let Some(list) = list {
+        for comment in list {
+            p.word(" ");
+            emit_comment_text(&comment, p);
+        }
+    }
+}
+
 fn emit_comment_text(comment: &Comment, p: &mut Printer) {
     let opener = match (comment.kind, comment.doc) {
         (CommentKind::Line, DocStyle::None) => "//",
@@ -180,6 +192,7 @@ fn emit_crate(krate: &Crate, p: &mut Printer) {
         }
         emit_leading_comments(item.span.lo, p);
         emit_item(item, p);
+        emit_trailing_comments(item.span.hi, p);
     }
     p.word("\n");
 }
@@ -284,6 +297,7 @@ fn emit_braced_items(items: &[Item], p: &mut Printer) {
         p.newline();
         emit_leading_comments(item.span.lo, p);
         emit_item(item, p);
+        emit_trailing_comments(item.span.hi, p);
     }
     p.indent -= 1;
     p.newline();
@@ -679,6 +693,7 @@ fn emit_block(block: &Block, p: &mut Printer) {
         p.newline();
         emit_leading_comments(stmt.span.lo, p);
         emit_stmt(stmt, p);
+        emit_trailing_comments(stmt.span.hi, p);
     }
     p.indent -= 1;
     p.newline();
