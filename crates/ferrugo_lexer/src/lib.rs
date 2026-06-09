@@ -71,7 +71,8 @@ pub fn tokenize(
         base: start_pos.0,
         sink,
         comments,
-        tokens: Vec::new(),
+        // Rust source averages a few bytes per token; pre-sizing avoids reallocations.
+        tokens: Vec::with_capacity(src.len() / 4 + 16),
         pending_leading: Vec::new(),
     };
     lexer.run();

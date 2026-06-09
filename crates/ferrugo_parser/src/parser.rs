@@ -101,20 +101,26 @@ impl<'a> Parser<'a> {
         Span::new(lo, self.prev_hi)
     }
 
-    fn bump(&mut self) -> Token {
+    /// Advances past the current token. Clone-free: most callers do not need the token.
+    fn bump(&mut self) {
         if let Some(token) = self.pending.take() {
             // Consuming the remainder finishes the underlying split token, so advance past it.
             self.prev_hi = token.span.hi;
             if self.pos + 1 < self.tokens.len() {
                 self.pos += 1;
             }
-            return token;
+            return;
         }
-        let token = self.cur().clone();
-        self.prev_hi = token.span.hi;
+        self.prev_hi = self.cur().span.hi;
         if self.pos + 1 < self.tokens.len() {
             self.pos += 1;
         }
+    }
+
+    /// Advances and returns the consumed token (cloned), for the rare caller that needs it.
+    fn bump_with(&mut self) -> Token {
+        let token = self.cur().clone();
+        self.bump();
         token
     }
 
@@ -1296,7 +1302,7 @@ impl<'a> Parser<'a> {
                 return (MacDelim::Paren, Atom::new(""));
             }
         };
-        let open = self.bump();
+        let open = self.bump_with();
         let inner_start = open.span.hi;
         let mut depth = 1u32;
         let mut inner_end = inner_start;
