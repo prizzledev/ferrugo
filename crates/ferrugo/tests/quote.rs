@@ -2,7 +2,9 @@
 //! parsing the equivalent source produces (asserted span-insensitively, since `Span` equality
 //! is constant), and `#holes` must splice captured expressions structurally.
 
-use ferrugo::{parse_expr, quote_expr, quote_item, quote_stmt, quote_type};
+use ferrugo::{
+    parse_expr, parse_pat, parse_type, quote_expr, quote_item, quote_pat, quote_stmt, quote_type,
+};
 
 #[test]
 fn quote_expr_without_holes_equals_parsed() {
@@ -59,4 +61,74 @@ fn quoted_node_round_trips_through_codegen() {
     let x = parse_expr("n - 1").unwrap();
     let built = quote_expr!(factorial(#x));
     assert_eq!(ferrugo::to_string(&built), "factorial(n - 1)");
+}
+
+#[test]
+fn repetition_builds_an_array_from_an_iterable() {
+    let xs = vec![parse_expr("a").unwrap(), parse_expr("b").unwrap()];
+    let built = quote_expr!([#(#xs),*]);
+    assert_eq!(built, parse_expr("[a, b]").unwrap());
+}
+
+#[test]
+fn repetition_fills_call_arguments() {
+    let args = vec![parse_expr("1").unwrap(), parse_expr("x + 1").unwrap(), parse_expr("z").unwrap()];
+    let built = quote_expr!(f(#(#args),*));
+    assert_eq!(built, parse_expr("f(1, x + 1, z)").unwrap());
+}
+
+#[test]
+fn repetition_over_an_empty_iterable_is_empty() {
+    let xs: Vec<ferrugo::ast::Expr> = Vec::new();
+    let built = quote_expr!([#(#xs),*]);
+    assert_eq!(built, parse_expr("[]").unwrap());
+}
+
+#[test]
+fn repetition_with_a_nontrivial_inner_template() {
+    // Each element is wrapped in `g(..)` before being collected into the array.
+    let xs = vec![parse_expr("a").unwrap(), parse_expr("b").unwrap()];
+    let built = quote_expr!([#(g(#xs)),*]);
+    assert_eq!(built, parse_expr("[g(a), g(b)]").unwrap());
+}
+
+#[test]
+fn repetition_mixed_with_a_fixed_argument() {
+    let args = vec![parse_expr("a").unwrap(), parse_expr("b").unwrap()];
+    let built = quote_expr!(f(0, #(#args),*));
+    assert_eq!(built, parse_expr("f(0, a, b)").unwrap());
+}
+
+#[test]
+fn type_hole_splices_a_type() {
+    let elem = parse_type("u8").unwrap();
+    let built = quote_type!(Vec<#elem>);
+    assert_eq!(built, parse_type("Vec<u8>").unwrap());
+}
+
+#[test]
+fn pat_hole_splices_a_pattern() {
+    let inner = parse_pat("y").unwrap();
+    let built = quote_pat!(Some(#inner));
+    assert_eq!(built, parse_pat("Some(y)").unwrap());
+}
+
+#[test]
+fn repetition_builds_a_tuple() {
+    // `(#(#xs),*)` parses as a parenthesised expr; the engine promotes it to a tuple.
+    let two = vec![parse_expr("a").unwrap(), parse_expr("b").unwrap()];
+    assert_eq!(quote_expr!((#(#two),*)), parse_expr("(a, b)").unwrap());
+
+    let three = vec![parse_expr("a").unwrap(), parse_expr("b").unwrap(), parse_expr("c").unwrap()];
+    assert_eq!(quote_expr!((#(#three),*)), parse_expr("(a, b, c)").unwrap());
+
+    let empty: Vec<ferrugo::ast::Expr> = Vec::new();
+    assert_eq!(quote_expr!((#(#empty),*)), parse_expr("()").unwrap());
+}
+
+#[test]
+fn repetition_round_trips_through_codegen() {
+    let xs = vec![parse_expr("a").unwrap(), parse_expr("b + 1").unwrap()];
+    let built = quote_expr!([#(#xs),*]);
+    assert_eq!(ferrugo::to_string(&built), "[a, b + 1]");
 }

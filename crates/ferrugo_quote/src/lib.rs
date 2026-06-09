@@ -9,8 +9,11 @@
 //! let e = quote_expr!(1 + #x);        // builds the AST of `1 + (a * b)`
 //! ```
 //!
-//! Holes are expression-position only. The heavy lifting — and the guarantee that no `syn`
-//! reaches the runtime path — lives in [`ferrugo_quote_engine`].
+//! A hole's grammar position follows the macro: expression macros splice `Into<Expr>`,
+//! `quote_type!` splices `Into<Type>`, and `quote_pat!` splices `Into<Pat>`. Repetition
+//! `#(inner)sep*` splices an iterable of expressions into call/method args, arrays, and tuples
+//! (e.g. `quote_expr!([#(#xs),*])` builds an array of the elements of `xs`). The heavy lifting —
+//! and the guarantee that no `syn` reaches the runtime path — lives in [`ferrugo_quote_engine`].
 
 use ferrugo_quote_engine::{EntryKind, expand};
 use proc_macro::TokenStream;
