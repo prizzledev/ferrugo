@@ -700,12 +700,14 @@ mod node {
 
     // ---- Attributes and visibility ---------------------------------------------------
 
-    /// An attribute `#[path]` / `#![path]`. (Arguments are captured in a later phase.)
+    /// An attribute `#[path args]` / `#![path args]`. `args` is the raw source after the
+    /// path up to the closing `]` (e.g. `(Clone)` or ` = "doc"`), captured losslessly.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct Attribute {
         pub span: Span,
         pub style: AttrStyle,
         pub path: Path,
+        pub args: Option<Atom>,
     }
 
     /// Whether an attribute is outer (`#[..]`) or inner (`#![..]`).

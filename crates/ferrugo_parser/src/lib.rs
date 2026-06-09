@@ -22,7 +22,7 @@ mod parser;
 
 pub use parser::Parser;
 
-use ferrugo_ast::{Crate, Expr, Item};
+use ferrugo_ast::{Block, Crate, Expr, Item, Pat, Stmt, Type};
 use ferrugo_common::{BytePos, Diagnostic, Edition, Handler, SingleThreadedComments};
 
 /// A parsed node paired with the diagnostics produced while parsing it.
@@ -93,6 +93,42 @@ pub fn parse_item(src: &str, edition: Edition) -> Parsed<Item> {
     let mut handler = Handler::new();
     let tokens = ferrugo_lexer::tokenize_only(src, BytePos(0), &mut handler);
     let node = Parser::new(&tokens, src, BytePos(0), edition, &mut handler).parse_item_entry();
+    Parsed { node, diagnostics: handler.into_diagnostics() }
+}
+
+/// Parses a single type.
+#[must_use]
+pub fn parse_type(src: &str, edition: Edition) -> Parsed<Type> {
+    let mut handler = Handler::new();
+    let tokens = ferrugo_lexer::tokenize_only(src, BytePos(0), &mut handler);
+    let node = Parser::new(&tokens, src, BytePos(0), edition, &mut handler).parse_type_entry();
+    Parsed { node, diagnostics: handler.into_diagnostics() }
+}
+
+/// Parses a single pattern.
+#[must_use]
+pub fn parse_pat(src: &str, edition: Edition) -> Parsed<Pat> {
+    let mut handler = Handler::new();
+    let tokens = ferrugo_lexer::tokenize_only(src, BytePos(0), &mut handler);
+    let node = Parser::new(&tokens, src, BytePos(0), edition, &mut handler).parse_pat_entry();
+    Parsed { node, diagnostics: handler.into_diagnostics() }
+}
+
+/// Parses a single statement.
+#[must_use]
+pub fn parse_stmt(src: &str, edition: Edition) -> Parsed<Stmt> {
+    let mut handler = Handler::new();
+    let tokens = ferrugo_lexer::tokenize_only(src, BytePos(0), &mut handler);
+    let node = Parser::new(&tokens, src, BytePos(0), edition, &mut handler).parse_stmt_entry();
+    Parsed { node, diagnostics: handler.into_diagnostics() }
+}
+
+/// Parses a single brace-delimited block.
+#[must_use]
+pub fn parse_block(src: &str, edition: Edition) -> Parsed<Block> {
+    let mut handler = Handler::new();
+    let tokens = ferrugo_lexer::tokenize_only(src, BytePos(0), &mut handler);
+    let node = Parser::new(&tokens, src, BytePos(0), edition, &mut handler).parse_block_entry();
     Parsed { node, diagnostics: handler.into_diagnostics() }
 }
 

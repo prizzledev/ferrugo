@@ -1,0 +1,19 @@
+[package]
+name = "ferrugo_utils"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Ergonomic AST builders, predicates, structural equality, and exemplar passes for the ferrugo toolchain."
+
+[dependencies]
+ferrugo_common.workspace = true
+ferrugo_ast.workspace = true
+ferrugo_visit.workspace = true
+
+[dev-dependencies]
+ferrugo_codegen.workspace = true
+
+[lints]
+workspace = true

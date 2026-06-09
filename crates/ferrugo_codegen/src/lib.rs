@@ -498,6 +498,9 @@ fn emit_attr(attr: &Attribute, p: &mut Printer) {
         AttrStyle::Inner => p.word("#!["),
     }
     emit_path(&attr.path, p);
+    if let Some(args) = &attr.args {
+        p.word(args.as_str());
+    }
     p.word("]");
 }
 

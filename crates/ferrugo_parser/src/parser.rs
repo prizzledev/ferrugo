@@ -255,6 +255,34 @@ impl<'a> Parser<'a> {
         item
     }
 
+    /// Parses a single type, then expects end of input.
+    pub fn parse_type_entry(&mut self) -> Type {
+        let ty = self.parse_type();
+        self.expect_eof();
+        ty
+    }
+
+    /// Parses a single pattern, then expects end of input.
+    pub fn parse_pat_entry(&mut self) -> Pat {
+        let pat = self.parse_pat();
+        self.expect_eof();
+        pat
+    }
+
+    /// Parses a single statement, then expects end of input.
+    pub fn parse_stmt_entry(&mut self) -> Stmt {
+        let stmt = self.parse_stmt();
+        self.expect_eof();
+        stmt
+    }
+
+    /// Parses a single brace-delimited block, then expects end of input.
+    pub fn parse_block_entry(&mut self) -> Block {
+        let block = self.parse_block();
+        self.expect_eof();
+        block
+    }
+
     fn expect_eof(&mut self) {
         if !self.at_eof() {
             self.err_expected("end of input");
@@ -823,9 +851,12 @@ impl<'a> Parser<'a> {
             return None;
         }
         let path = self.parse_simple_path();
-        // Arguments (e.g. `derive(Clone)`) are skipped for this slice.
-        self.skip_to_close_bracket();
-        Some(Attribute { span: self.span_from(lo), style, path })
+        // Capture the raw argument text after the path (e.g. `(Clone)`, ` = "doc"`).
+        let args_start = self.prev_hi;
+        let args_end = self.skip_to_close_bracket();
+        let raw = self.text_between(args_start, args_end);
+        let args = if raw.trim().is_empty() { None } else { Some(Atom::new(raw)) };
+        Some(Attribute { span: self.span_from(lo), style, path, args })
     }
 
     // ---- statements and blocks -------------------------------------------------------
@@ -2089,16 +2120,19 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_to_close_bracket(&mut self) {
+    /// Skips a `[`-balanced token run (the `[` already consumed) through the matching `]`,
+    /// returning the closing `]`'s low position (for capturing the enclosed text).
+    fn skip_to_close_bracket(&mut self) -> BytePos {
         let mut depth = 1u32;
         while !self.at_eof() {
             match self.cur().kind {
                 Tk::OpenBracket => depth += 1,
                 Tk::CloseBracket => {
+                    let close_lo = self.cur().span.lo;
                     depth -= 1;
                     self.bump();
                     if depth == 0 {
-                        return;
+                        return close_lo;
                     }
                     continue;
                 }
@@ -2106,6 +2140,7 @@ impl<'a> Parser<'a> {
             }
             self.bump();
         }
+        self.prev_hi
     }
 
     fn skip_balanced(&mut self, open: &Tk, close: &Tk) {

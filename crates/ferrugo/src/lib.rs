@@ -37,7 +37,7 @@ mod error;
 pub use error::{Error, Result};
 pub use ferrugo_parser::Parsed;
 
-use ferrugo_ast::{Crate, Expr, Item};
+use ferrugo_ast::{Block, Crate, Expr, Item, Pat, Stmt, Type};
 use ferrugo_codegen::{Config, Emit};
 use ferrugo_common::Edition;
 use ferrugo_visit::{Fold, FoldWith, Visit, VisitMut, VisitMutWith, VisitWith};
@@ -82,6 +82,42 @@ pub fn parse_expr(src: &str) -> Result<Expr> {
 /// Returns the collected diagnostics if the item does not parse cleanly.
 pub fn parse_item(src: &str) -> Result<Item> {
     collapse(ferrugo_parser::parse_item(src, Edition::default()))
+}
+
+/// Parses a single type, e.g. `&'a [u8]` or `dyn Iterator<Item = u32>`.
+///
+/// # Errors
+///
+/// Returns the collected diagnostics if the type does not parse cleanly.
+pub fn parse_type(src: &str) -> Result<Type> {
+    collapse(ferrugo_parser::parse_type(src, Edition::default()))
+}
+
+/// Parses a single pattern, e.g. `Some(x)` or `[a, b, ..]`.
+///
+/// # Errors
+///
+/// Returns the collected diagnostics if the pattern does not parse cleanly.
+pub fn parse_pat(src: &str) -> Result<Pat> {
+    collapse(ferrugo_parser::parse_pat(src, Edition::default()))
+}
+
+/// Parses a single statement, e.g. `let x = 1;` or `foo();`.
+///
+/// # Errors
+///
+/// Returns the collected diagnostics if the statement does not parse cleanly.
+pub fn parse_stmt(src: &str) -> Result<Stmt> {
+    collapse(ferrugo_parser::parse_stmt(src, Edition::default()))
+}
+
+/// Parses a single brace-delimited block, e.g. `{ let x = 1; x }`.
+///
+/// # Errors
+///
+/// Returns the collected diagnostics if the block does not parse cleanly.
+pub fn parse_block(src: &str) -> Result<Block> {
+    collapse(ferrugo_parser::parse_block(src, Edition::default()))
 }
 
 /// Pretty-prints any AST node with the default configuration.
@@ -139,7 +175,10 @@ where
 
 /// The glob-import surface for codemod and codegen authors.
 pub mod prelude {
-    pub use crate::{Error, Result, parse_expr, parse_file, parse_file_recoverable, to_string};
+    pub use crate::{
+        Error, Result, parse_block, parse_expr, parse_file, parse_file_recoverable, parse_item, parse_pat,
+        parse_stmt, parse_type, to_string,
+    };
     pub use ferrugo_ast::{
         Attribute, BinOp, BinOpKind, Block, Crate, Expr, ExprKind, Fn, Ident, Item, ItemKind, Lit, LitKind,
         Local, Param, Pat, PatKind, Path, PathSegment, Stmt, StmtKind, Type, TypeKind, UnOp, UnOpKind,
@@ -147,4 +186,70 @@ pub mod prelude {
     };
     pub use ferrugo_common::{Atom, BytePos, DUMMY_SP, Edition, Span, Spanned};
     pub use ferrugo_visit::{Fold, FoldWith, Visit, VisitMut, VisitMutWith, VisitWith};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_block, parse_expr, parse_item, parse_pat, parse_stmt, parse_type, to_string};
+
+    /// Parse `src` with `parse`, print it, re-parse, and assert the two trees are structurally
+    /// equal — the round-trip contract that anchors every grammar feature. `Span` equality is
+    /// constant, so derived `PartialEq` compares shape, not source positions.
+    fn assert_round_trips<T, F>(src: &str, parse: F)
+    where
+        T: PartialEq + std::fmt::Debug + ferrugo_codegen::Emit,
+        F: Fn(&str) -> crate::Result<T>,
+    {
+        let first = parse(src).unwrap_or_else(|e| panic!("parse {src:?}: {e:?}"));
+        let printed = to_string(&first);
+        let second = parse(&printed).unwrap_or_else(|e| panic!("reparse {printed:?}: {e:?}"));
+        assert_eq!(first, second, "round-trip changed shape: {src:?} -> {printed:?}");
+    }
+
+    #[test]
+    fn type_entry_round_trips() {
+        for src in ["i32", "&'a [u8]", "Vec<Option<T>>", "(i32, String)", "fn(u8) -> u8"] {
+            assert_round_trips(src, parse_type);
+        }
+    }
+
+    #[test]
+    fn pat_entry_round_trips() {
+        for src in ["x", "Some(y)", "(a, b)", "[first, .., last]", "1..=5"] {
+            assert_round_trips(src, parse_pat);
+        }
+    }
+
+    #[test]
+    fn stmt_entry_round_trips() {
+        for src in ["let x = 1;", "foo();", "let y: i32 = add(1, 2);"] {
+            assert_round_trips(src, parse_stmt);
+        }
+    }
+
+    #[test]
+    fn block_entry_round_trips() {
+        for src in ["{ let x = 1; x }", "{}", "{ foo(); bar() }"] {
+            assert_round_trips(src, parse_block);
+        }
+    }
+
+    #[test]
+    fn expr_and_item_entries_round_trip() {
+        assert_round_trips("add(1, 2) * 3 - 4", parse_expr);
+        assert_round_trips("fn f<T>(a: T) -> T { a }", parse_item);
+    }
+
+    #[test]
+    fn attribute_args_round_trip_byte_identical() {
+        // The `args` capture must reproduce delimited, name-value, and bare attributes verbatim.
+        for src in [
+            "#[derive(Clone, Debug)]\nstruct S;",
+            "#[cfg(test)]\nfn t() {}",
+            "#[inline]\nfn h() {}",
+        ] {
+            let item = parse_item(src).unwrap_or_else(|e| panic!("parse {src:?}: {e:?}"));
+            assert_eq!(to_string(&item), src, "attribute did not round-trip");
+        }
+    }
 }
