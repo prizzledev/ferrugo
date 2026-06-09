@@ -66,6 +66,7 @@ fn expand(module: ItemMod) -> syn::Result<TS> {
 
     let mut visit_methods = Vec::new();
     let mut visit_mut_methods = Vec::new();
+    let mut fold_methods = Vec::new();
     let mut free_fns = Vec::new();
     let mut with_impls = Vec::new();
     let mut spanned_impls = Vec::new();
@@ -75,12 +76,15 @@ fn expand(module: ItemMod) -> syn::Result<TS> {
             Item::Struct(s) => {
                 let body_ref = struct_body(s, &node_names, Mode::Ref);
                 let body_mut = struct_body(s, &node_names, Mode::Mut);
+                let body_fold = fold_struct_body(s, &node_names);
                 emit_node(
                     &s.ident,
                     body_ref,
                     body_mut,
+                    body_fold,
                     &mut visit_methods,
                     &mut visit_mut_methods,
+                    &mut fold_methods,
                     &mut free_fns,
                     &mut with_impls,
                 );
@@ -98,12 +102,15 @@ fn expand(module: ItemMod) -> syn::Result<TS> {
             Item::Enum(e) => {
                 let body_ref = enum_body(e, &node_names, Mode::Ref);
                 let body_mut = enum_body(e, &node_names, Mode::Mut);
+                let body_fold = fold_enum_body(e, &node_names);
                 emit_node(
                     &e.ident,
                     body_ref,
                     body_mut,
+                    body_fold,
                     &mut visit_methods,
                     &mut visit_mut_methods,
+                    &mut fold_methods,
                     &mut free_fns,
                     &mut with_impls,
                 );
@@ -124,6 +131,11 @@ fn expand(module: ItemMod) -> syn::Result<TS> {
         }
 
         #[allow(clippy::all, unused)]
+        pub trait Fold {
+            #(#fold_methods)*
+        }
+
+        #[allow(clippy::all, unused)]
         pub trait VisitWith<V: Visit + ?Sized> {
             fn visit_with(&self, v: &mut V);
             fn visit_children_with(&self, v: &mut V);
@@ -133,6 +145,12 @@ fn expand(module: ItemMod) -> syn::Result<TS> {
         pub trait VisitMutWith<V: VisitMut + ?Sized> {
             fn visit_mut_with(&mut self, v: &mut V);
             fn visit_mut_children_with(&mut self, v: &mut V);
+        }
+
+        #[allow(clippy::all, unused)]
+        pub trait FoldWith<V: Fold + ?Sized>: Sized {
+            fn fold_with(self, v: &mut V) -> Self;
+            fn fold_children_with(self, v: &mut V) -> Self;
         }
 
         #(#free_fns)*
@@ -173,14 +191,17 @@ fn emit_node(
     name: &syn::Ident,
     body_ref: TS,
     body_mut: TS,
+    body_fold: TS,
     visit_methods: &mut Vec<TS>,
     visit_mut_methods: &mut Vec<TS>,
+    fold_methods: &mut Vec<TS>,
     free_fns: &mut Vec<TS>,
     with_impls: &mut Vec<TS>,
 ) {
     let snake = to_snake(&name.to_string());
     let visit = format_ident!("visit_{}", snake);
     let visit_mut = format_ident!("visit_mut_{}", snake);
+    let fold = format_ident!("fold_{}", snake);
 
     visit_methods.push(quote! {
         #[allow(clippy::all, unused_variables)]
@@ -192,11 +213,18 @@ fn emit_node(
         #[inline]
         fn #visit_mut(&mut self, node: &mut #name) { #visit_mut(self, node) }
     });
+    fold_methods.push(quote! {
+        #[allow(clippy::all, unused_variables)]
+        #[inline]
+        fn #fold(&mut self, node: #name) -> #name { #fold(self, node) }
+    });
     free_fns.push(quote! {
         #[allow(clippy::all, unused_variables)]
         pub fn #visit<V: Visit + ?Sized>(v: &mut V, node: &#name) { #body_ref }
         #[allow(clippy::all, unused_variables)]
         pub fn #visit_mut<V: VisitMut + ?Sized>(v: &mut V, node: &mut #name) { #body_mut }
+        #[allow(clippy::all, unused, unused_mut)]
+        pub fn #fold<V: Fold + ?Sized>(v: &mut V, mut node: #name) -> #name { #body_fold }
     });
     with_impls.push(quote! {
         #[allow(clippy::all)]
@@ -212,6 +240,13 @@ fn emit_node(
             fn visit_mut_with(&mut self, v: &mut V) { v.#visit_mut(self) }
             #[inline]
             fn visit_mut_children_with(&mut self, v: &mut V) { #visit_mut(v, self) }
+        }
+        #[allow(clippy::all)]
+        impl<V: Fold + ?Sized> FoldWith<V> for #name {
+            #[inline]
+            fn fold_with(self, v: &mut V) -> Self { v.#fold(self) }
+            #[inline]
+            fn fold_children_with(self, v: &mut V) -> Self { #fold(v, self) }
         }
     });
 }
@@ -288,6 +323,106 @@ fn enum_body(e: &ItemEnum, nodes: &HashSet<String>, mode: Mode) -> TS {
         }
     }
     quote! { match node { #(#arms)* } }
+}
+
+fn fold_struct_body(s: &ItemStruct, nodes: &HashSet<String>) -> TS {
+    let mut assigns = Vec::new();
+    match &s.fields {
+        Fields::Named(named) => {
+            for f in &named.named {
+                let Some(id) = &f.ident else { continue };
+                if let Some(folded) = fold_value(quote! { node.#id }, &f.ty, nodes) {
+                    assigns.push(quote! { node.#id = #folded; });
+                }
+            }
+        }
+        Fields::Unnamed(unnamed) => {
+            for (i, f) in unnamed.unnamed.iter().enumerate() {
+                let idx = syn::Index::from(i);
+                if let Some(folded) = fold_value(quote! { node.#idx }, &f.ty, nodes) {
+                    assigns.push(quote! { node.#idx = #folded; });
+                }
+            }
+        }
+        Fields::Unit => {}
+    }
+    if assigns.is_empty() {
+        quote! { let _ = v; node }
+    } else {
+        quote! { #(#assigns)* node }
+    }
+}
+
+fn fold_enum_body(e: &ItemEnum, nodes: &HashSet<String>) -> TS {
+    let enum_ident = &e.ident;
+    let mut arms = Vec::new();
+    for variant in &e.variants {
+        let vident = &variant.ident;
+        match &variant.fields {
+            Fields::Unit => arms.push(quote! { #enum_ident::#vident => #enum_ident::#vident, }),
+            Fields::Unnamed(unnamed) => {
+                let mut binds = Vec::new();
+                let mut values = Vec::new();
+                for (i, f) in unnamed.unnamed.iter().enumerate() {
+                    let bind = format_ident!("x{}", i);
+                    values.push(fold_value(quote! { #bind }, &f.ty, nodes).unwrap_or_else(|| quote! { #bind }));
+                    binds.push(bind);
+                }
+                arms.push(quote! { #enum_ident::#vident(#(#binds),*) => #enum_ident::#vident(#(#values),*), });
+            }
+            Fields::Named(named) => {
+                let mut binds = Vec::new();
+                let mut fields = Vec::new();
+                for f in &named.named {
+                    let Some(id) = &f.ident else { continue };
+                    match fold_value(quote! { #id }, &f.ty, nodes) {
+                        Some(folded) => fields.push(quote! { #id: #folded }),
+                        None => fields.push(quote! { #id }),
+                    }
+                    binds.push(id);
+                }
+                arms.push(quote! {
+                    #enum_ident::#vident { #(#binds),* } => #enum_ident::#vident { #(#fields),* },
+                });
+            }
+        }
+    }
+    quote! { match node { #(#arms)* } }
+}
+
+/// Emits an expression that consumes `expr` (of type `ty`) and produces the folded value,
+/// or `None` if `ty` contains no nodes (the value is left unchanged).
+fn fold_value(expr: TS, ty: &Type, nodes: &HashSet<String>) -> Option<TS> {
+    let Type::Path(tp) = ty else { return None };
+    let seg = tp.path.segments.last()?;
+    match seg.ident.to_string().as_str() {
+        "Box" | "Rc" | "Arc" => {
+            let inner_ty = first_generic_type(seg)?;
+            let inner = fold_value(quote! { (*#expr) }, inner_ty, nodes)?;
+            Some(quote! { Box::new(#inner) })
+        }
+        "Option" => {
+            let inner_ty = first_generic_type(seg)?;
+            let inner = fold_value(quote! { value }, inner_ty, nodes)?;
+            Some(quote! { #expr.map(|value| #inner) })
+        }
+        "Vec" | "ThinVec" | "VecDeque" => {
+            let inner_ty = first_generic_type(seg)?;
+            let inner = fold_value(quote! { value }, inner_ty, nodes)?;
+            Some(quote! { #expr.into_iter().map(|value| #inner).collect() })
+        }
+        "SmallVec" => {
+            let arg = first_generic_type(seg)?;
+            let Type::Array(arr) = arg else { return None };
+            let inner = fold_value(quote! { value }, &arr.elem, nodes)?;
+            Some(quote! { #expr.into_iter().map(|value| #inner).collect() })
+        }
+        other if nodes.contains(other) => {
+            let method = format_ident!("fold_{}", to_snake(other));
+            Some(quote! { v.#method(#expr) })
+        }
+        _ => None,
+    }
 }
 
 /// Emits the code that visits `place` (an expression of type `&Ty`/`&mut Ty`), or

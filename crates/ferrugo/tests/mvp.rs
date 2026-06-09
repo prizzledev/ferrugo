@@ -47,3 +47,23 @@ fn programmatic_codegen() {
     let expr = ferrugo::parse_expr("1 + 2 * 3").expect("parses");
     assert_eq!(ferrugo::to_string(&expr), "1 + 2 * 3");
 }
+
+#[test]
+fn fold_transform_pass() {
+    // The consuming swc-style transform: rewrite every `add` ident to `sum`.
+    struct Rename;
+    impl Fold for Rename {
+        fn fold_ident(&mut self, mut id: Ident) -> Ident {
+            if id.name == "add" {
+                id.name = Atom::new("sum");
+            }
+            id
+        }
+    }
+
+    let krate = ferrugo::parse_file_recoverable(DEMO).into_node();
+    let krate = ferrugo::transform(krate, &mut Rename);
+    let out = ferrugo::to_string(&krate);
+    assert!(out.contains("fn sum("), "{out}");
+    assert!(out.contains("sum(1, 2) * 3 - 4"), "{out}");
+}

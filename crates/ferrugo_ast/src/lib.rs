@@ -693,7 +693,7 @@ pub mod visit {
     //!
     //! Re-exports of the [`Visit`](crate::Visit)/[`VisitMut`](crate::VisitMut) traits and
     //! their entry traits. The per-node free `visit_*` functions live at the crate root.
-    pub use crate::node::{Visit, VisitMut, VisitMutWith, VisitWith};
+    pub use crate::node::{Fold, FoldWith, Visit, VisitMut, VisitMutWith, VisitWith};
 }
 
 // ---- Ergonomic constructors ----------------------------------------------------------
@@ -818,6 +818,33 @@ mod tests {
         }
         let mut collect = Collect { names: Vec::new() };
         expr.visit_with(&mut collect);
+        assert_eq!(collect.names, vec!["sum".to_owned(), "sum".to_owned()]);
+    }
+
+    #[test]
+    fn fold_consumes_and_rebuilds() {
+        struct Rename;
+        impl Fold for Rename {
+            fn fold_ident(&mut self, mut n: Ident) -> Ident {
+                if n.name == "add" {
+                    n.name = Atom::new("sum");
+                }
+                n
+            }
+        }
+        // Fold consumes the tree and returns a rebuilt one.
+        let folded = sample().fold_with(&mut Rename);
+
+        struct Collect {
+            names: Vec<String>,
+        }
+        impl Visit for Collect {
+            fn visit_ident(&mut self, n: &Ident) {
+                self.names.push(n.name.as_str().to_owned());
+            }
+        }
+        let mut collect = Collect { names: Vec::new() };
+        folded.visit_with(&mut collect);
         assert_eq!(collect.names, vec!["sum".to_owned(), "sum".to_owned()]);
     }
 }

@@ -40,7 +40,7 @@ pub use ferrugo_parser::Parsed;
 use ferrugo_ast::{Crate, Expr, Item};
 use ferrugo_codegen::{Config, Emit};
 use ferrugo_common::Edition;
-use ferrugo_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
+use ferrugo_visit::{Fold, FoldWith, Visit, VisitMut, VisitMutWith, VisitWith};
 
 fn collapse<T>(parsed: Parsed<T>) -> Result<T> {
     if parsed.has_errors() {
@@ -114,6 +114,16 @@ where
     node.visit_mut_with(visitor);
 }
 
+/// Transforms `node` with a consuming folder (`T -> T`), the swc-style transform.
+#[must_use]
+pub fn transform<T, F>(node: T, folder: &mut F) -> T
+where
+    T: FoldWith<F>,
+    F: Fold,
+{
+    node.fold_with(folder)
+}
+
 /// The glob-import surface for codemod and codegen authors.
 pub mod prelude {
     pub use crate::{Error, Result, parse_expr, parse_file, parse_file_recoverable, to_string};
@@ -123,5 +133,5 @@ pub mod prelude {
         Visibility, VisibilityKind,
     };
     pub use ferrugo_common::{Atom, BytePos, DUMMY_SP, Edition, Span, Spanned};
-    pub use ferrugo_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
+    pub use ferrugo_visit::{Fold, FoldWith, Visit, VisitMut, VisitMutWith, VisitWith};
 }

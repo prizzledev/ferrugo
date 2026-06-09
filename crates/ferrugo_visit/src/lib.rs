@@ -27,4 +27,4 @@
 //! arrive in a later phase; this crate currently surfaces the read-only and in-place
 //! traversals that the vertical slice needs.
 
-pub use ferrugo_ast::visit::{Visit, VisitMut, VisitMutWith, VisitWith};
+pub use ferrugo_ast::visit::{Fold, FoldWith, Visit, VisitMut, VisitMutWith, VisitWith};
