@@ -63,6 +63,8 @@ mod node {
         /// Angle-bracketed arguments `<..>`. `turbofish` records whether they were written
         /// with a leading `::` (as required in expression position).
         Angle { args: Vec<GenericArg>, turbofish: bool },
+        /// The `Fn`-trait sugar `(A, B) -> C`.
+        Parenthesized { inputs: Vec<Type>, output: Option<Box<Type>> },
     }
 
     /// A single generic argument.
@@ -72,6 +74,8 @@ mod node {
         Lifetime(Lifetime),
         /// A const generic argument: a `{ .. }` block or a literal.
         Const(Box<Expr>),
+        /// An associated-type binding `Name = Type`, as in `Iterator<Item = i32>`.
+        Binding(Ident, Type),
     }
 
     /// A lifetime such as `'a` or `'static` (the `ident` excludes the leading `'`).
@@ -185,6 +189,12 @@ mod node {
         Slice(Box<Type>),
         /// An array `[T; N]`.
         Array(Box<Type>, Box<Expr>),
+        /// A trait object `dyn Trait + Send`.
+        TraitObject(Vec<GenericBound>),
+        /// An `impl Trait + Send` type.
+        ImplTrait(Vec<GenericBound>),
+        /// A bare function pointer `fn(A, B) -> C`.
+        BareFn(Vec<Type>, Option<Box<Type>>),
         /// The inferred type `_`.
         Infer,
         /// The never type `!`.
@@ -228,6 +238,8 @@ mod node {
         Struct(Path, Vec<FieldPat>, bool),
         /// A tuple pattern `(a, b)`.
         Tuple(Vec<Pat>),
+        /// A slice pattern `[a, b, ..]`.
+        Slice(Vec<Pat>),
         /// A reference pattern `&pat` / `&mut pat`.
         Ref(bool, Box<Pat>),
         /// An or-pattern `a | b | c`.
@@ -414,13 +426,15 @@ mod node {
         Empty,
     }
 
-    /// A `let pat: ty = init;` binding.
+    /// A `let pat: ty = init else { .. };` binding.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct Local {
         pub span: Span,
         pub pat: Pat,
         pub ty: Option<Type>,
         pub init: Option<Box<Expr>>,
+        /// The diverging block of a `let ... else { .. }` binding.
+        pub else_block: Option<Box<Block>>,
     }
 
     // ---- Items -----------------------------------------------------------------------
@@ -542,10 +556,11 @@ mod node {
         Const(Ident, Type),
     }
 
-    /// A bound such as `Display` or `'a`.
+    /// A bound such as `Display`, `?Sized`, or `'a`. The `bool` on a trait bound is `true`
+    /// for a relaxed `?Trait` bound.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub enum GenericBound {
-        Trait(Path),
+        Trait(bool, Path),
         Outlives(Lifetime),
     }
 
@@ -594,6 +609,7 @@ mod node {
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct FieldDef {
         pub span: Span,
+        pub attrs: Vec<Attribute>,
         pub vis: Visibility,
         pub ident: Option<Ident>,
         pub ty: Type,
@@ -611,6 +627,7 @@ mod node {
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct Variant {
         pub span: Span,
+        pub attrs: Vec<Attribute>,
         pub ident: Ident,
         pub body: VariantData,
         /// An explicit discriminant, as in `Variant = 1`.

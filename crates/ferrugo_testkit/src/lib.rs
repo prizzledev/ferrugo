@@ -304,6 +304,27 @@ mod tests {
     }
 
     #[test]
+    fn corpus_driven_constructs_round_trip() {
+        // let-else
+        assert_structural_idempotent("fn f(o: O) { let Some(x) = o else { return; }; g(x); }");
+        // trait objects, impl Trait, fn pointers, Fn-sugar, ?Sized
+        assert_structural_idempotent("fn f(s: &mut dyn Iterator<Item = i32>) {}");
+        assert_structural_idempotent("fn f() -> impl Iterator<Item = i32> { make() }");
+        assert_structural_idempotent("fn f(g: fn(i32, i32) -> i32) {}");
+        assert_structural_idempotent("fn apply<F: FnOnce(&mut S) -> i32>(f: F) {}");
+        assert_structural_idempotent("fn f<T: ?Sized>(x: &T) {}");
+        // nested item statements
+        assert_structural_idempotent("fn f() -> i32 { static N: i32 = 5; const M: i32 = 6; fn g() {} N + M }");
+        // slice patterns
+        assert_structural_idempotent("fn f(s: S) -> i32 { match s { [only] => 1, [a, b] => 2, _ => 0 } }");
+        // variant + field attributes
+        assert_structural_idempotent("enum E { #[default] A, B }");
+        assert_structural_idempotent("struct S { #[serde] x: i32, y: i32 }");
+        // char-tuple match arms back to back (the postfix-after-block bug)
+        assert_structural_idempotent("fn f(a: C, b: C) { match (a, b) { ('/', '*') => { x(); } ('*', '/') => { y(); } _ => {} } }");
+    }
+
+    #[test]
     fn fn_impl_trait_qualifiers_round_trip() {
         assert_structural_idempotent("async fn fetch() -> T { get().await }");
         assert_structural_idempotent("const fn sq(x: i32) -> i32 { x * x }");

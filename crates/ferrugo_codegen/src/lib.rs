@@ -302,6 +302,7 @@ fn emit_tuple_fields(fields: &[FieldDef], p: &mut Printer) {
 }
 
 fn emit_field(field: &FieldDef, p: &mut Printer) {
+    emit_inline_attrs(&field.attrs, p);
     emit_visibility(&field.vis, p);
     if let Some(ident) = &field.ident {
         emit_ident(ident, p);
@@ -331,7 +332,15 @@ fn emit_enum(e: &EnumDef, p: &mut Printer) {
     p.word("}");
 }
 
+fn emit_inline_attrs(attrs: &[Attribute], p: &mut Printer) {
+    for attr in attrs {
+        emit_attr(attr, p);
+        p.word(" ");
+    }
+}
+
 fn emit_variant(variant: &Variant, p: &mut Printer) {
+    emit_inline_attrs(&variant.attrs, p);
     emit_ident(&variant.ident, p);
     match &variant.body {
         VariantData::Unit => {}
@@ -522,7 +531,12 @@ fn emit_bounds(bounds: &[GenericBound], p: &mut Printer) {
             p.word(" + ");
         }
         match bound {
-            GenericBound::Trait(path) => emit_path(path, p),
+            GenericBound::Trait(maybe, path) => {
+                if *maybe {
+                    p.word("?");
+                }
+                emit_path(path, p);
+            }
             GenericBound::Outlives(lt) => emit_lifetime(lt, p),
         }
     }
@@ -596,6 +610,10 @@ fn emit_local(local: &Local, p: &mut Printer) {
     if let Some(init) = &local.init {
         p.word(" = ");
         emit_expr(init, p);
+    }
+    if let Some(else_block) = &local.else_block {
+        p.word(" else ");
+        emit_block(else_block, p);
     }
     p.word(";");
 }
@@ -679,6 +697,7 @@ fn emit_pat(pat: &Pat, p: &mut Printer) {
             }
             p.word(")");
         }
+        PatKind::Slice(elems) => emit_pat_seq("[", elems, "]", p),
         PatKind::Ref(is_mut, inner) => {
             p.word(if *is_mut { "&mut " } else { "&" });
             emit_pat(inner, p);
@@ -759,6 +778,28 @@ fn emit_type(ty: &Type, p: &mut Printer) {
             emit_expr(len, p);
             p.word("]");
         }
+        TypeKind::TraitObject(bounds) => {
+            p.word("dyn ");
+            emit_bounds(bounds, p);
+        }
+        TypeKind::ImplTrait(bounds) => {
+            p.word("impl ");
+            emit_bounds(bounds, p);
+        }
+        TypeKind::BareFn(inputs, output) => {
+            p.word("fn(");
+            for (i, input) in inputs.iter().enumerate() {
+                if i > 0 {
+                    p.word(", ");
+                }
+                emit_type(input, p);
+            }
+            p.word(")");
+            if let Some(output) = output {
+                p.word(" -> ");
+                emit_type(output, p);
+            }
+        }
         TypeKind::Infer | TypeKind::Err => p.word("_"),
         TypeKind::Never => p.word("!"),
     }
@@ -791,6 +832,20 @@ fn emit_generic_args(args: &GenericArgs, p: &mut Printer) {
             }
             p.word(">");
         }
+        GenericArgs::Parenthesized { inputs, output } => {
+            p.word("(");
+            for (i, input) in inputs.iter().enumerate() {
+                if i > 0 {
+                    p.word(", ");
+                }
+                emit_type(input, p);
+            }
+            p.word(")");
+            if let Some(output) = output {
+                p.word(" -> ");
+                emit_type(output, p);
+            }
+        }
     }
 }
 
@@ -807,6 +862,11 @@ fn emit_generic_arg(arg: &GenericArg, p: &mut Printer) {
                 emit_expr(expr, p);
                 p.word(" }");
             }
+        }
+        GenericArg::Binding(ident, ty) => {
+            emit_ident(ident, p);
+            p.word(" = ");
+            emit_type(ty, p);
         }
     }
 }

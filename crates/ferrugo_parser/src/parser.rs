@@ -409,8 +409,10 @@ impl<'a> Parser<'a> {
             let span = self.span_from(lo);
             return Some(GenericBound::Outlives(Lifetime { span, ident: Ident { name, span, is_raw: false } }));
         }
+        // A relaxed bound `?Trait` (e.g. `?Sized`).
+        let maybe = self.eat(&Tk::Question);
         if matches!(self.cur().kind, Tk::Ident(_) | Tk::RawIdent(_)) {
-            return Some(GenericBound::Trait(self.parse_path(PathStyle::Type)));
+            return Some(GenericBound::Trait(maybe, self.parse_path(PathStyle::Type)));
         }
         None
     }
@@ -558,11 +560,12 @@ impl<'a> Parser<'a> {
         while !self.check(&Tk::CloseBrace) && !self.at_eof() {
             let before = self.pos;
             let field_lo = self.lo();
+            let attrs = self.parse_outer_attrs();
             let vis = self.parse_visibility();
             let ident = self.parse_ident();
             self.expect(&Tk::Colon);
             let ty = self.parse_type();
-            fields.push(FieldDef { span: self.span_from(field_lo), vis, ident: Some(ident), ty });
+            fields.push(FieldDef { span: self.span_from(field_lo), attrs, vis, ident: Some(ident), ty });
             if self.pos == before {
                 self.bump();
             }
@@ -580,9 +583,10 @@ impl<'a> Parser<'a> {
         while !self.check(&Tk::CloseParen) && !self.at_eof() {
             let before = self.pos;
             let field_lo = self.lo();
+            let attrs = self.parse_outer_attrs();
             let vis = self.parse_visibility();
             let ty = self.parse_type();
-            fields.push(FieldDef { span: self.span_from(field_lo), vis, ident: None, ty });
+            fields.push(FieldDef { span: self.span_from(field_lo), attrs, vis, ident: None, ty });
             if self.pos == before {
                 self.bump();
             }
@@ -617,6 +621,7 @@ impl<'a> Parser<'a> {
 
     fn parse_variant(&mut self) -> Variant {
         let lo = self.lo();
+        let attrs = self.parse_outer_attrs();
         let ident = self.parse_ident();
         let body = if self.check(&Tk::OpenBrace) {
             self.parse_named_fields()
@@ -626,7 +631,7 @@ impl<'a> Parser<'a> {
             VariantData::Unit
         };
         let disc = if self.eat(&Tk::Eq) { Some(Box::new(self.parse_expr())) } else { None };
-        Variant { span: self.span_from(lo), ident, body, disc }
+        Variant { span: self.span_from(lo), attrs, ident, body, disc }
     }
 
     fn parse_type_alias(&mut self) -> TypeAlias {
@@ -850,16 +855,16 @@ impl<'a> Parser<'a> {
             let local = self.parse_local();
             return Stmt { span: self.span_from(lo), kind: StmtKind::Local(Box::new(local)) };
         }
-        if self.at_keyword(*kw::FN) {
+        if self.at_item_in_block() {
             let item = self.parse_item();
             return Stmt { span: self.span_from(lo), kind: StmtKind::Item(Box::new(item)) };
         }
 
         // A statement that begins with a block-like expression (`if`, `{`, `loop`,
-        // `while`) is that expression — a following binary operator starts a NEW
-        // statement, so we parse without the binary (Pratt) loop.
+        // `while`, ...) is just that expression: a following binary operator OR a `(`/`[`
+        // starts a NEW statement, so we parse the primary directly (no Pratt, no postfix).
         if self.at_block_like_expr() {
-            let expr = self.parse_prefix();
+            let expr = self.parse_primary();
             let kind = if self.eat(&Tk::Semi) {
                 StmtKind::Semi(Box::new(expr))
             } else {
@@ -887,8 +892,11 @@ impl<'a> Parser<'a> {
         let pat = self.parse_pat();
         let ty = if self.eat(&Tk::Colon) { Some(self.parse_type()) } else { None };
         let init = if self.eat(&Tk::Eq) { Some(Box::new(self.parse_expr())) } else { None };
+        // `let pat = expr else { .. };`
+        let else_block =
+            if init.is_some() && self.eat_keyword(*kw::ELSE) { Some(Box::new(self.parse_block())) } else { None };
         self.expect(&Tk::Semi);
-        Local { span: self.span_from(lo), pat, ty, init }
+        Local { span: self.span_from(lo), pat, ty, init, else_block }
     }
 
     // ---- patterns --------------------------------------------------------------------
@@ -930,6 +938,7 @@ impl<'a> Parser<'a> {
             }
             Tk::And | Tk::AndAnd => self.parse_ref_pat(),
             Tk::OpenParen => self.parse_tuple_pat(),
+            Tk::OpenBracket => self.parse_slice_pat(),
             Tk::Literal(_) | Tk::Minus => PatKind::Lit(Box::new(self.parse_pat_lit())),
             Tk::Ident(a) if a == *kw::TRUE || a == *kw::FALSE => {
                 self.bump();
@@ -1002,6 +1011,23 @@ impl<'a> Parser<'a> {
         } else {
             PatKind::Tuple(elems)
         }
+    }
+
+    fn parse_slice_pat(&mut self) -> PatKind {
+        self.bump(); // `[`
+        let mut elems = Vec::new();
+        while !self.check(&Tk::CloseBracket) && !self.at_eof() {
+            let before = self.pos;
+            elems.push(self.parse_pat());
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseBracket);
+        PatKind::Slice(elems)
     }
 
     fn parse_path_pat(&mut self) -> PatKind {
@@ -1083,6 +1109,15 @@ impl<'a> Parser<'a> {
                 self.bump();
                 TypeKind::Never
             }
+            Tk::Ident(a) if a == *kw::DYN => {
+                self.bump();
+                TypeKind::TraitObject(self.parse_bounds())
+            }
+            Tk::Ident(a) if a == *kw::IMPL => {
+                self.bump();
+                TypeKind::ImplTrait(self.parse_bounds())
+            }
+            Tk::Ident(a) if a == *kw::FN => self.parse_bare_fn_type(),
             Tk::Ident(_) | Tk::RawIdent(_) => TypeKind::Path(self.parse_path(PathStyle::Type)),
             Tk::OpenParen => self.parse_tuple_or_paren_type(),
             Tk::And | Tk::AndAnd => self.parse_ref_type(),
@@ -1134,6 +1169,25 @@ impl<'a> Parser<'a> {
         };
         self.expect(&Tk::CloseBracket);
         kind
+    }
+
+    fn parse_bare_fn_type(&mut self) -> TypeKind {
+        self.eat_keyword(*kw::FN);
+        self.expect(&Tk::OpenParen);
+        let mut inputs = Vec::new();
+        while !self.check(&Tk::CloseParen) && !self.at_eof() {
+            let before = self.pos;
+            inputs.push(self.parse_type());
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseParen);
+        let output = if self.eat(&Tk::RArrow) { Some(Box::new(self.parse_type())) } else { None };
+        TypeKind::BareFn(inputs, output)
     }
 
     fn parse_opt_lifetime(&mut self) -> Option<Lifetime> {
@@ -1213,6 +1267,8 @@ impl<'a> Parser<'a> {
         match style {
             // `Vec<T>` — angle brackets directly after the segment.
             PathStyle::Type if self.check(&Tk::Lt) => Some(self.parse_angle_args(false)),
+            // `Fn(A) -> B` — the parenthesised trait sugar, in type position.
+            PathStyle::Type if self.check(&Tk::OpenParen) => Some(self.parse_paren_args()),
             // `foo::<T>` — the turbofish form required in expression position.
             PathStyle::Expr if self.check(&Tk::PathSep) && matches!(self.peek_kind(1), Tk::Lt) => {
                 self.bump(); // `::`
@@ -1220,6 +1276,24 @@ impl<'a> Parser<'a> {
             }
             _ => None,
         }
+    }
+
+    fn parse_paren_args(&mut self) -> GenericArgs {
+        self.expect(&Tk::OpenParen);
+        let mut inputs = Vec::new();
+        while !self.check(&Tk::CloseParen) && !self.at_eof() {
+            let before = self.pos;
+            inputs.push(self.parse_type());
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseParen);
+        let output = if self.eat(&Tk::RArrow) { Some(Box::new(self.parse_type())) } else { None };
+        GenericArgs::Parenthesized { inputs, output }
     }
 
     fn parse_angle_args(&mut self, turbofish: bool) -> GenericArgs {
@@ -1244,6 +1318,12 @@ impl<'a> Parser<'a> {
             if let Some(lifetime) = self.parse_opt_lifetime() {
                 return GenericArg::Lifetime(lifetime);
             }
+        }
+        // An associated-type binding `Name = Type`.
+        if matches!(self.cur().kind, Tk::Ident(_) | Tk::RawIdent(_)) && matches!(self.peek_kind(1), Tk::Eq) {
+            let ident = self.parse_ident();
+            self.expect(&Tk::Eq);
+            return GenericArg::Binding(ident, self.parse_type());
         }
         if self.check(&Tk::OpenBrace) {
             self.bump();
@@ -1834,6 +1914,32 @@ impl<'a> Parser<'a> {
         )
     }
 
+    /// Whether the cursor begins a nested item inside a block (so it should be parsed as an
+    /// item statement, not an expression). `const {`/`unsafe {`/`async {` are block
+    /// expressions, not items, and are excluded.
+    fn at_item_in_block(&self) -> bool {
+        let unambiguous = [
+            *kw::FN, *kw::STRUCT, *kw::ENUM, *kw::TRAIT, *kw::IMPL, *kw::TYPE, *kw::STATIC, *kw::USE,
+            *kw::MOD, *kw::PUB, *kw::EXTERN,
+        ]
+        .iter()
+        .any(|&k| self.at_keyword(k));
+        // `const NAME`/`const fn`, but not the `const { .. }` block expression.
+        let const_item = self.at_keyword(*kw::CONST) && !matches!(self.peek_kind(1), Tk::OpenBrace);
+        let macro_def = self.at_keyword(*kw::MACRO_RULES) && matches!(self.peek_kind(1), Tk::Not);
+        // A run of `const`/`async`/`unsafe` qualifiers followed by `fn`/`trait`/`impl` is a
+        // qualified item — distinguishing `async fn` (item) from `async { .. }` (expression).
+        let qualified_item = {
+            let mut n = 0;
+            while matches!(self.peek_kind(n), Tk::Ident(a) if a == *kw::CONST || a == *kw::ASYNC || a == *kw::UNSAFE)
+            {
+                n += 1;
+            }
+            n > 0 && matches!(self.peek_kind(n), Tk::Ident(a) if a == *kw::FN || a == *kw::TRAIT || a == *kw::IMPL)
+        };
+        unambiguous || const_item || macro_def || qualified_item
+    }
+
     fn at_block_like_expr(&self) -> bool {
         self.check(&Tk::OpenBrace)
             || self.at_keyword(*kw::IF)
@@ -1878,8 +1984,9 @@ impl<'a> Parser<'a> {
         let pat = self.parse_pat();
         let guard = if self.eat_keyword(*kw::IF) { Some(Box::new(self.parse_expr())) } else { None };
         self.expect(&Tk::FatArrow);
-        // A block-like arm body is parsed without the binary loop, like a statement.
-        let body = if self.at_block_like_expr() { self.parse_prefix() } else { self.parse_expr() };
+        // A block-like arm body is just that expression — it does not take postfix
+        // operators, so a following `(`/`[` starts the next arm rather than a call/index.
+        let body = if self.at_block_like_expr() { self.parse_primary() } else { self.parse_expr() };
         self.eat(&Tk::Comma); // optional arm separator
         Arm { span: self.span_from(lo), pat, guard, body: Box::new(body) }
     }
