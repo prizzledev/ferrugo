@@ -392,6 +392,14 @@ fn main() {
     }
 
     #[test]
+    fn range_patterns_round_trip() {
+        assert_structural_idempotent("fn f(n: i32) -> i32 { match n { 1..=5 => 1, 6..10 => 2, _ => 0 } }");
+        assert_structural_idempotent("fn f(c: char) -> i32 { match c { 'a'..='z' => 1, '0'..='9' => 2, _ => 0 } }");
+        assert_structural_idempotent("fn f(n: i32) -> i32 { match n { ..=0 => 1, _ => 2 } }");
+        assert_structural_idempotent("fn f(n: i32) -> i32 { match n { MIN..=MAX => 1, _ => 0 } }");
+    }
+
+    #[test]
     fn match_expressions_round_trip() {
         assert_structural_idempotent("fn f(x: i32) -> i32 { match x { 0 => 1, 1 => 2, _ => 0 } }");
         assert_structural_idempotent("fn f(o: Opt) -> i32 { match o { Some(x) => x, None => 0 } }");

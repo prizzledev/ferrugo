@@ -748,6 +748,18 @@ fn emit_pat(pat: &Pat, p: &mut Printer) {
             p.word(")");
         }
         PatKind::Slice(elems) => emit_pat_seq("[", elems, "]", p),
+        PatKind::Range(lo, hi, limits) => {
+            if let Some(lo) = lo {
+                emit_expr(lo, p);
+            }
+            p.word(match limits {
+                RangeLimits::HalfOpen => "..",
+                RangeLimits::Closed => "..=",
+            });
+            if let Some(hi) = hi {
+                emit_expr(hi, p);
+            }
+        }
         PatKind::Ref(is_mut, inner) => {
             p.word(if *is_mut { "&mut " } else { "&" });
             emit_pat(inner, p);

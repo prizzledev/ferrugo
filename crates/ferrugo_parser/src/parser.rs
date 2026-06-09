@@ -939,7 +939,21 @@ impl<'a> Parser<'a> {
             Tk::And | Tk::AndAnd => self.parse_ref_pat(),
             Tk::OpenParen => self.parse_tuple_pat(),
             Tk::OpenBracket => self.parse_slice_pat(),
-            Tk::Literal(_) | Tk::Minus => PatKind::Lit(Box::new(self.parse_pat_lit())),
+            Tk::DotDotEq => {
+                self.bump();
+                PatKind::Range(None, Some(self.parse_range_pat_bound()), RangeLimits::Closed)
+            }
+            Tk::Literal(_) | Tk::Minus => {
+                let lo_expr = Box::new(self.parse_pat_lit());
+                if self.eat(&Tk::DotDotEq) {
+                    PatKind::Range(Some(lo_expr), Some(self.parse_range_pat_bound()), RangeLimits::Closed)
+                } else if self.eat(&Tk::DotDot) {
+                    let hi = if self.at_range_pat_bound() { Some(self.parse_range_pat_bound()) } else { None };
+                    PatKind::Range(Some(lo_expr), hi, RangeLimits::HalfOpen)
+                } else {
+                    PatKind::Lit(lo_expr)
+                }
+            }
             Tk::Ident(a) if a == *kw::TRUE || a == *kw::FALSE => {
                 self.bump();
                 let span = self.span_from(lo);
@@ -972,6 +986,22 @@ impl<'a> Parser<'a> {
         } else {
             self.err_expected("a literal");
             Expr::new(ExprKind::Err, self.span_from(lo))
+        }
+    }
+
+    /// Whether the cursor begins a range-pattern endpoint (a literal or a path).
+    fn at_range_pat_bound(&self) -> bool {
+        matches!(self.cur().kind, Tk::Literal(_) | Tk::Minus | Tk::Ident(_) | Tk::RawIdent(_))
+    }
+
+    /// Parses a range-pattern endpoint: a (possibly negative) literal, or a path constant.
+    fn parse_range_pat_bound(&mut self) -> Box<Expr> {
+        if matches!(self.cur().kind, Tk::Literal(_) | Tk::Minus) {
+            Box::new(self.parse_pat_lit())
+        } else {
+            let lo = self.lo();
+            let path = self.parse_path(PathStyle::Expr);
+            Box::new(Expr::new(ExprKind::Path(path), self.span_from(lo)))
         }
     }
 
@@ -1037,6 +1067,18 @@ impl<'a> Parser<'a> {
         } else if self.check(&Tk::OpenBrace) {
             let (fields, rest) = self.parse_pat_struct_fields();
             PatKind::Struct(path, fields, rest)
+        } else if self.check(&Tk::DotDotEq) || self.check(&Tk::DotDot) {
+            // A path-start range pattern, e.g. `MIN..=MAX`.
+            let span = path.span;
+            let lo_expr = Box::new(Expr::new(ExprKind::Path(path), span));
+            let limits = if self.eat(&Tk::DotDotEq) {
+                RangeLimits::Closed
+            } else {
+                self.bump();
+                RangeLimits::HalfOpen
+            };
+            let hi = if self.at_range_pat_bound() { Some(self.parse_range_pat_bound()) } else { None };
+            PatKind::Range(Some(lo_expr), hi, limits)
         } else if path.segments.len() == 1 && path.segments.first().is_some_and(|s| s.args.is_none()) {
             // A bare single-segment path is a binding (resolution decides later).
             match path.segments.into_iter().next() {

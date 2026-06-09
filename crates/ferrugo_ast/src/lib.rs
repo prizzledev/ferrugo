@@ -240,6 +240,8 @@ mod node {
         Tuple(Vec<Pat>),
         /// A slice pattern `[a, b, ..]`.
         Slice(Vec<Pat>),
+        /// A range pattern `lo..=hi` / `lo..hi` / `..=hi` (endpoints are literals or paths).
+        Range(Option<Box<Expr>>, Option<Box<Expr>>, RangeLimits),
         /// A reference pattern `&pat` / `&mut pat`.
         Ref(bool, Box<Pat>),
         /// An or-pattern `a | b | c`.
