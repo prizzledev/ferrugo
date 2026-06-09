@@ -19,7 +19,8 @@ use ferrugo_ast::{
     ExternCrate, FieldDef, FieldExpr, FieldPat, Fn, ForeignMod, GenericArg, GenericArgs, GenericBound,
     GenericParam, GenericParamKind,
     Ident, ImplItem, Item, ItemKind, MacCall, MacDelim,
-    Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, SelfParam, StaticItem, Stmt, StmtKind,
+    Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment, SelfParam, StaticItem, Stmt,
+    StmtKind,
     RangeLimits, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant,
     VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate, expr_precedence,
 };
@@ -746,7 +747,7 @@ fn emit_arm(arm: &Arm, p: &mut Printer) {
 
 fn emit_pat(pat: &Pat, p: &mut Printer) {
     match &pat.kind {
-        PatKind::Ident(mode, ident) => {
+        PatKind::Ident(mode, ident, sub) => {
             if mode.by_ref {
                 p.word("ref ");
             }
@@ -754,6 +755,10 @@ fn emit_pat(pat: &Pat, p: &mut Printer) {
                 p.word("mut ");
             }
             emit_ident(ident, p);
+            if let Some(sub) = sub {
+                p.word(" @ ");
+                emit_pat(sub, p);
+            }
         }
         PatKind::Wild | PatKind::Err => p.word("_"),
         PatKind::Rest => p.word(".."),
@@ -916,14 +921,39 @@ fn emit_type(ty: &Type, p: &mut Printer) {
 }
 
 fn emit_path(path: &Path, p: &mut Printer) {
-    for (i, segment) in path.segments.iter().enumerate() {
+    let Some(qself) = &path.qself else {
+        emit_path_segments(&path.segments, p);
+        return;
+    };
+    // A qualified path: `<Ty as Trait::seg..>::tail` (or bare `<Ty>::tail`).
+    let split = qself.position.min(path.segments.len());
+    let (trait_segs, tail_segs) = path.segments.split_at(split);
+    p.word("<");
+    emit_type(&qself.ty, p);
+    if !trait_segs.is_empty() {
+        p.word(" as ");
+        emit_path_segments(trait_segs, p);
+    }
+    p.word(">");
+    for segment in tail_segs {
+        p.word("::");
+        emit_path_segment(segment, p);
+    }
+}
+
+fn emit_path_segments(segments: &[PathSegment], p: &mut Printer) {
+    for (i, segment) in segments.iter().enumerate() {
         if i > 0 {
             p.word("::");
         }
-        emit_ident(&segment.ident, p);
-        if let Some(args) = &segment.args {
-            emit_generic_args(args, p);
-        }
+        emit_path_segment(segment, p);
+    }
+}
+
+fn emit_path_segment(segment: &PathSegment, p: &mut Printer) {
+    emit_ident(&segment.ident, p);
+    if let Some(args) = &segment.args {
+        emit_generic_args(args, p);
     }
 }
 
@@ -1422,7 +1452,10 @@ mod tests {
         let i32_ty = Type { span: DUMMY_SP, kind: TypeKind::Path(Path::from_ident(mk_ident("i32"))) };
         let param = |name: &str| Param {
             span: DUMMY_SP,
-            pat: Pat { span: DUMMY_SP, kind: PatKind::Ident(ferrugo_ast::BindingMode::default(), mk_ident(name)) },
+            pat: Pat {
+                span: DUMMY_SP,
+                kind: PatKind::Ident(ferrugo_ast::BindingMode::default(), mk_ident(name), None),
+            },
             ty: i32_ty.clone(),
         };
         let body_expr = bin(

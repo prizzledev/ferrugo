@@ -41,11 +41,23 @@ mod node {
         pub is_raw: bool,
     }
 
-    /// A path such as `std::vec::Vec` or `foo`.
+    /// A path such as `std::vec::Vec`, `foo`, or the qualified `<T as Trait>::Assoc`.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct Path {
         pub span: Span,
         pub segments: Vec<PathSegment>,
+        /// The qualified self-type of a `<Ty as Trait>::item` path; `None` for an ordinary path.
+        pub qself: Option<Box<QSelf>>,
+    }
+
+    /// The `<Ty as Trait>` qualifier on a qualified path. `position` is how many leading
+    /// [`Path::segments`] belong to the trait (`Trait` in `<T as Trait>::A` → `1`; the bare
+    /// `<T>::A` → `0`).
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct QSelf {
+        pub span: Span,
+        pub ty: Box<Type>,
+        pub position: usize,
     }
 
     /// One `ident` component of a [`Path`], optionally with generic arguments
@@ -223,8 +235,9 @@ mod node {
     /// The kinds of pattern.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub enum PatKind {
-        /// A binding such as `x`, `mut x`, `ref x` (a single-segment path is a binding).
-        Ident(BindingMode, Ident),
+        /// A binding such as `x`, `mut x`, `ref x` (a single-segment path is a binding), with
+        /// an optional `@`-subpattern as in `x @ Some(y)`.
+        Ident(BindingMode, Ident, Option<Box<Pat>>),
         /// The wildcard pattern `_`.
         Wild,
         /// The rest pattern `..`.
@@ -791,14 +804,18 @@ impl Path {
     /// A single-segment path from one identifier.
     #[must_use]
     pub fn from_ident(ident: Ident) -> Path {
-        Path { span: ident.span, segments: vec![PathSegment { span: ident.span, ident, args: None }] }
+        Path {
+            span: ident.span,
+            segments: vec![PathSegment { span: ident.span, ident, args: None }],
+            qself: None,
+        }
     }
 
-    /// If this path is a single identifier, returns it.
+    /// If this path is a single identifier (and not qualified), returns it.
     #[must_use]
     pub fn as_ident(&self) -> Option<&Ident> {
         match self.segments.as_slice() {
-            [only] => Some(&only.ident),
+            [only] if self.qself.is_none() => Some(&only.ident),
             _ => None,
         }
     }

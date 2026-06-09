@@ -13,7 +13,8 @@ use ferrugo_ast::{
     GenericParamKind, Generics, Ident,
     ImplItem, Item, ItemKind, Lifetime, Lit, LitKind, Local, MacCall, MacDelim, MacroDef, ModItem, Param, Pat,
     PatKind, Path, PathSegment,
-    RangeLimits, SelfParam, StaticItem, Stmt, StmtKind, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp,
+    QSelf, RangeLimits, SelfParam, StaticItem, Stmt, StmtKind, StructDef, TraitItem, Type, TypeAlias, TypeKind,
+    UnOp,
     UnOpKind, UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind, WhereBounded,
     WhereClause, WherePredicate,
 };
@@ -806,12 +807,12 @@ impl<'a> Parser<'a> {
         loop {
             if self.check(&Tk::Star) {
                 self.bump();
-                let prefix = Path { span: self.span_from(lo), segments };
+                let prefix = Path { span: self.span_from(lo), segments, qself: None };
                 return UseTree { span: self.span_from(lo), prefix, kind: UseTreeKind::Glob };
             }
             if self.check(&Tk::OpenBrace) {
                 let nested = self.parse_use_group();
-                let prefix = Path { span: self.span_from(lo), segments };
+                let prefix = Path { span: self.span_from(lo), segments, qself: None };
                 return UseTree { span: self.span_from(lo), prefix, kind: UseTreeKind::Nested(nested) };
             }
             if matches!(self.cur().kind, Tk::Ident(_) | Tk::RawIdent(_)) {
@@ -826,7 +827,7 @@ impl<'a> Parser<'a> {
             break;
         }
         let alias = if self.eat_keyword(*kw::AS) { Some(self.parse_ident()) } else { None };
-        let prefix = Path { span: self.span_from(lo), segments };
+        let prefix = Path { span: self.span_from(lo), segments, qself: None };
         UseTree { span: self.span_from(lo), prefix, kind: UseTreeKind::Simple(alias) }
     }
 
@@ -1034,9 +1035,10 @@ impl<'a> Parser<'a> {
             let by_ref = self.eat_keyword(*kw::REF);
             let mutable = self.eat_keyword(*kw::MUT);
             let ident = self.parse_ident();
+            let sub = self.parse_opt_pat_sub();
             return Pat {
                 span: self.span_from(lo),
-                kind: PatKind::Ident(BindingMode { by_ref, mutable }, ident),
+                kind: PatKind::Ident(BindingMode { by_ref, mutable }, ident, sub),
             };
         }
         let kind = match self.cur().kind.clone() {
@@ -1081,6 +1083,12 @@ impl<'a> Parser<'a> {
             }
         };
         Pat { span: self.span_from(lo), kind }
+    }
+
+    /// Parses an optional `@ subpattern` following an identifier binding (`x @ Some(y)`).
+    /// Uses [`parse_pat_no_or`](Self::parse_pat_no_or) so `a @ b | c` groups as `(a @ b) | c`.
+    fn parse_opt_pat_sub(&mut self) -> Option<Box<Pat>> {
+        if self.eat(&Tk::At) { Some(Box::new(self.parse_pat_no_or())) } else { None }
     }
 
     fn parse_pat_lit(&mut self) -> Expr {
@@ -1192,9 +1200,13 @@ impl<'a> Parser<'a> {
             let hi = if self.at_range_pat_bound() { Some(self.parse_range_pat_bound()) } else { None };
             PatKind::Range(Some(lo_expr), hi, limits)
         } else if path.segments.len() == 1 && path.segments.first().is_some_and(|s| s.args.is_none()) {
-            // A bare single-segment path is a binding (resolution decides later).
+            // A bare single-segment path is a binding (resolution decides later), possibly
+            // with an `@`-subpattern as in `x @ Some(y)`.
             match path.segments.into_iter().next() {
-                Some(seg) => PatKind::Ident(BindingMode::default(), seg.ident),
+                Some(seg) => {
+                    let sub = self.parse_opt_pat_sub();
+                    PatKind::Ident(BindingMode::default(), seg.ident, sub)
+                }
                 None => PatKind::Err,
             }
         } else {
@@ -1235,7 +1247,8 @@ impl<'a> Parser<'a> {
             let (pat, shorthand) = if self.eat(&Tk::Colon) {
                 (Box::new(self.parse_pat()), false)
             } else {
-                let kind = PatKind::Ident(BindingMode::default(), ident.clone());
+                // Struct-field shorthand `Point { x, y }` never takes an `@`-subpattern.
+                let kind = PatKind::Ident(BindingMode::default(), ident.clone(), None);
                 (Box::new(Pat { span: ident.span, kind }), true)
             };
             fields.push(FieldPat { span: self.span_from(field_lo), ident, pat, shorthand });
@@ -1275,6 +1288,7 @@ impl<'a> Parser<'a> {
             Tk::Ident(a) if a == *kw::FOR && matches!(self.peek_kind(1), Tk::Lt) => {
                 self.parse_for_prefixed_type()
             }
+            Tk::Lt => TypeKind::Path(self.parse_qpath(PathStyle::Type)),
             Tk::Ident(_) | Tk::RawIdent(_) => TypeKind::Path(self.parse_path(PathStyle::Type)),
             Tk::OpenParen => self.parse_tuple_or_paren_type(),
             Tk::And | Tk::AndAnd => self.parse_ref_type(),
@@ -1423,7 +1437,42 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        Path { span: self.span_from(lo), segments }
+        Path { span: self.span_from(lo), segments, qself: None }
+    }
+
+    /// Parses a qualified path `<Ty>::a` / `<Ty as Trait>::a::b`, with the cursor on the
+    /// leading `<`. `style` governs how the trailing segments take generic arguments.
+    fn parse_qpath(&mut self, style: PathStyle) -> Path {
+        let lo = self.lo();
+        self.bump(); // `<`
+        let ty = self.parse_type();
+        let mut segments = Vec::new();
+        // `<Ty as Trait>` contributes the trait's segments; bare `<Ty>` contributes none.
+        let position = if self.eat_keyword(*kw::AS) {
+            let trait_path = self.parse_path(PathStyle::Type);
+            let n = trait_path.segments.len();
+            segments.extend(trait_path.segments);
+            n
+        } else {
+            0
+        };
+        self.expect_gt(); // `>`
+        // The associated-item tail: `::seg (:: seg)*`.
+        self.expect(&Tk::PathSep);
+        loop {
+            let seg_lo = self.lo();
+            let ident = self.parse_ident();
+            let args = self.parse_segment_args(style);
+            segments.push(PathSegment { span: self.span_from(seg_lo), ident, args });
+            if self.check(&Tk::PathSep) && matches!(self.peek_kind(1), Tk::Ident(_) | Tk::RawIdent(_)) {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        let span = self.span_from(lo);
+        let qself = Some(Box::new(QSelf { span, ty: Box::new(ty), position }));
+        Path { span, segments, qself }
     }
 
     /// A path with no generic arguments, for attributes and `use` declarations.
@@ -1440,7 +1489,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        Path { span: self.span_from(lo), segments }
+        Path { span: self.span_from(lo), segments, qself: None }
     }
 
     fn parse_segment_args(&mut self, style: PathStyle) -> Option<GenericArgs> {
@@ -1945,6 +1994,10 @@ impl<'a> Parser<'a> {
                 } else {
                     Expr::new(ExprKind::Path(path), self.span_from(lo))
                 }
+            }
+            Tk::Lt => {
+                let path = self.parse_qpath(PathStyle::Expr);
+                Expr::new(ExprKind::Path(path), self.span_from(lo))
             }
             Tk::Or | Tk::OrOr => self.parse_closure(false),
             Tk::OpenBrace => {

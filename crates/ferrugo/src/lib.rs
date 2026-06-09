@@ -285,6 +285,37 @@ mod tests {
     }
 
     #[test]
+    fn at_bindings_round_trip() {
+        for src in ["x @ Some(y)", "a @ 1..=5", "ref mut n @ Point { x, y }", "whole @ [first, ..]"] {
+            assert_round_trips(src, parse_pat);
+        }
+        assert_round_trips("let x @ Some(y) = opt;", parse_stmt);
+    }
+
+    #[test]
+    fn qualified_paths_round_trip() {
+        for src in ["<T as Trait>::A", "<Vec<T> as I>::A", "<T>::Assoc", "<&'a [u8] as Trait>::Out"] {
+            assert_round_trips(src, parse_type);
+        }
+        // Qualified paths in expression position.
+        for src in ["<T>::CONST", "<T as Trait>::method", "<Vec<u8> as Default>::default()"] {
+            assert_round_trips(src, parse_expr);
+        }
+    }
+
+    #[test]
+    fn as_ident_rejects_qualified_paths() {
+        use ferrugo_ast::TypeKind;
+        let plain = parse_type("Foo").unwrap();
+        let TypeKind::Path(p) = &plain.kind else { panic!("expected path type") };
+        assert!(p.as_ident().is_some(), "plain single-segment path is an ident");
+
+        let qual = parse_type("<T>::Assoc").unwrap();
+        let TypeKind::Path(q) = &qual.kind else { panic!("expected path type") };
+        assert!(q.as_ident().is_none(), "qualified path must not read as a bare ident");
+    }
+
+    #[test]
     fn attribute_args_round_trip_byte_identical() {
         // The `args` capture must reproduce delimited, name-value, and bare attributes verbatim.
         for src in [

@@ -27,7 +27,7 @@ fn segment(name: &str) -> PathSegment {
 /// A path from dotted/`::`-separated parts, e.g. `path(&["std", "vec", "Vec"])`.
 #[must_use]
 pub fn path(parts: &[&str]) -> Path {
-    Path { span: DUMMY_SP, segments: parts.iter().map(|p| segment(p)).collect() }
+    Path { span: DUMMY_SP, segments: parts.iter().map(|p| segment(p)).collect(), qself: None }
 }
 
 /// A path expression, e.g. `path_expr(&["foo"])` for `foo`.
@@ -94,7 +94,7 @@ pub fn reference(mutable: bool, expr: Expr) -> Expr {
 /// A binding pattern `name` (no `ref`/`mut`).
 #[must_use]
 pub fn bind(name: &str) -> Pat {
-    Pat { span: DUMMY_SP, kind: PatKind::Ident(BindingMode::default(), ident(name)) }
+    Pat { span: DUMMY_SP, kind: PatKind::Ident(BindingMode::default(), ident(name), None) }
 }
 
 /// A `let name = init;` statement.
