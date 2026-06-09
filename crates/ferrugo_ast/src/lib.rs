@@ -462,6 +462,7 @@ mod node {
     /// An `impl` block: inherent (`impl T { .. }`) or trait (`impl Tr for T { .. }`).
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct ImplItem {
+        pub is_unsafe: bool,
         pub generics: Generics,
         /// The implemented trait, for a trait impl.
         pub trait_: Option<Type>,
@@ -472,6 +473,7 @@ mod node {
     /// A `trait` definition.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct TraitItem {
+        pub is_unsafe: bool,
         pub ident: Ident,
         pub generics: Generics,
         /// Supertrait bounds, as in `trait Foo: Bar + Baz`.
@@ -482,6 +484,9 @@ mod node {
     /// A function `fn name(params) -> ret { body }`, free or as a method.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct Fn {
+        pub is_const: bool,
+        pub is_async: bool,
+        pub is_unsafe: bool,
         pub ident: Ident,
         pub generics: Generics,
         /// The `self` receiver, for methods.

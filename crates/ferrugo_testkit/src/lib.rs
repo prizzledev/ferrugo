@@ -296,6 +296,19 @@ mod tests {
     }
 
     #[test]
+    fn fn_impl_trait_qualifiers_round_trip() {
+        assert_structural_idempotent("async fn fetch() -> T { get().await }");
+        assert_structural_idempotent("const fn sq(x: i32) -> i32 { x * x }");
+        assert_structural_idempotent("unsafe fn raw() {}");
+        assert_structural_idempotent("pub const async unsafe fn everything() {}");
+        assert_structural_idempotent("unsafe trait Send {}");
+        assert_structural_idempotent("unsafe impl Send for T {}");
+        assert_structural_idempotent("impl S { async fn method(&self) -> i32 { self.compute().await } }");
+        // A plain `const` item must still parse as a const, not a const fn.
+        assert_structural_idempotent("const MAX: i32 = 100;");
+    }
+
+    #[test]
     fn async_unsafe_const_and_await_round_trip() {
         assert_structural_idempotent("fn f() { unsafe { raw_call(); } }");
         assert_structural_idempotent("fn f() -> i32 { const { 1 + 2 } }");

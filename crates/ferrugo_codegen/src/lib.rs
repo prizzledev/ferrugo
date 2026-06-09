@@ -160,6 +160,9 @@ fn emit_item(item: &Item, p: &mut Printer) {
 }
 
 fn emit_impl(i: &ImplItem, p: &mut Printer) {
+    if i.is_unsafe {
+        p.word("unsafe ");
+    }
     p.word("impl");
     emit_generic_params(&i.generics.params, p);
     p.word(" ");
@@ -173,6 +176,9 @@ fn emit_impl(i: &ImplItem, p: &mut Printer) {
 }
 
 fn emit_trait(t: &TraitItem, p: &mut Printer) {
+    if t.is_unsafe {
+        p.word("unsafe ");
+    }
     p.word("trait ");
     emit_ident(&t.ident, p);
     emit_generic_params(&t.generics.params, p);
@@ -412,6 +418,15 @@ fn emit_attr(attr: &Attribute, p: &mut Printer) {
 }
 
 fn emit_fn(f: &Fn, p: &mut Printer) {
+    if f.is_const {
+        p.word("const ");
+    }
+    if f.is_async {
+        p.word("async ");
+    }
+    if f.is_unsafe {
+        p.word("unsafe ");
+    }
     p.word("fn ");
     emit_ident(&f.ident, p);
     emit_generic_params(&f.generics.params, p);
@@ -1204,6 +1219,9 @@ mod tests {
         );
         let block = Block { span: DUMMY_SP, stmts: vec![Stmt { span: DUMMY_SP, kind: StmtKind::Expr(Box::new(body_expr)) }] };
         let f = Fn {
+            is_const: false,
+            is_async: false,
+            is_unsafe: false,
             ident: mk_ident("add"),
             generics: ferrugo_ast::Generics::default(),
             receiver: None,

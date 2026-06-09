@@ -267,8 +267,33 @@ impl<'a> Parser<'a> {
         let lo = self.lo();
         let attrs = self.parse_outer_attrs();
         let vis = self.parse_visibility();
-        let kind = if self.at_keyword(*kw::FN) {
-            ItemKind::Fn(Box::new(self.parse_fn()))
+        // Optional `const` / `async` / `unsafe` qualifiers precede `fn`/`impl`/`trait`.
+        let mut n = 0;
+        let (mut is_const, mut is_async, mut is_unsafe) = (false, false, false);
+        loop {
+            match self.peek_kind(n) {
+                Tk::Ident(a) if a == *kw::CONST => is_const = true,
+                Tk::Ident(a) if a == *kw::ASYNC => is_async = true,
+                Tk::Ident(a) if a == *kw::UNSAFE => is_unsafe = true,
+                _ => break,
+            }
+            n += 1;
+        }
+        let following = self.peek_kind(n);
+
+        let kind = if matches!(following, Tk::Ident(a) if a == *kw::FN) {
+            for _ in 0..n {
+                self.bump();
+            }
+            ItemKind::Fn(Box::new(self.parse_fn(is_const, is_async, is_unsafe)))
+        } else if is_unsafe && matches!(following, Tk::Ident(a) if a == *kw::TRAIT) {
+            self.bump(); // `unsafe`
+            ItemKind::Trait(Box::new(self.parse_trait(true)))
+        } else if is_unsafe && matches!(following, Tk::Ident(a) if a == *kw::IMPL) {
+            self.bump(); // `unsafe`
+            ItemKind::Impl(Box::new(self.parse_impl(true)))
+        } else if self.at_keyword(*kw::FN) {
+            ItemKind::Fn(Box::new(self.parse_fn(false, false, false)))
         } else if self.at_keyword(*kw::STRUCT) {
             ItemKind::Struct(Box::new(self.parse_struct()))
         } else if self.at_keyword(*kw::ENUM) {
@@ -284,9 +309,9 @@ impl<'a> Parser<'a> {
         } else if self.at_keyword(*kw::MOD) {
             ItemKind::Mod(Box::new(self.parse_mod()))
         } else if self.at_keyword(*kw::IMPL) {
-            ItemKind::Impl(Box::new(self.parse_impl()))
+            ItemKind::Impl(Box::new(self.parse_impl(false)))
         } else if self.at_keyword(*kw::TRAIT) {
-            ItemKind::Trait(Box::new(self.parse_trait()))
+            ItemKind::Trait(Box::new(self.parse_trait(false)))
         } else {
             self.err_expected("an item");
             self.recover_to_item();
@@ -403,13 +428,13 @@ impl<'a> Parser<'a> {
     fn at_item_start(&self) -> bool {
         [
             *kw::FN, *kw::STRUCT, *kw::ENUM, *kw::TYPE, *kw::CONST, *kw::STATIC, *kw::USE, *kw::MOD,
-            *kw::IMPL, *kw::TRAIT, *kw::PUB,
+            *kw::IMPL, *kw::TRAIT, *kw::PUB, *kw::ASYNC, *kw::UNSAFE,
         ]
         .iter()
         .any(|&k| self.at_keyword(k))
     }
 
-    fn parse_impl(&mut self) -> ImplItem {
+    fn parse_impl(&mut self, is_unsafe: bool) -> ImplItem {
         self.eat_keyword(*kw::IMPL);
         let mut generics = self.parse_generics();
         let first_ty = self.parse_type();
@@ -421,17 +446,17 @@ impl<'a> Parser<'a> {
         };
         generics.where_clause = self.parse_opt_where();
         let items = self.parse_braced_items();
-        ImplItem { generics, trait_, self_ty, items }
+        ImplItem { is_unsafe, generics, trait_, self_ty, items }
     }
 
-    fn parse_trait(&mut self) -> TraitItem {
+    fn parse_trait(&mut self, is_unsafe: bool) -> TraitItem {
         self.eat_keyword(*kw::TRAIT);
         let ident = self.parse_ident();
         let mut generics = self.parse_generics();
         let bounds = if self.eat(&Tk::Colon) { self.parse_bounds() } else { Vec::new() };
         generics.where_clause = self.parse_opt_where();
         let items = self.parse_braced_items();
-        TraitItem { ident, generics, bounds, items }
+        TraitItem { is_unsafe, ident, generics, bounds, items }
     }
 
     fn parse_braced_items(&mut self) -> Vec<Item> {
@@ -684,7 +709,7 @@ impl<'a> Parser<'a> {
         trees
     }
 
-    fn parse_fn(&mut self) -> Fn {
+    fn parse_fn(&mut self, is_const: bool, is_async: bool, is_unsafe: bool) -> Fn {
         self.eat_keyword(*kw::FN);
         let ident = self.parse_ident();
         let mut generics = self.parse_generics();
@@ -713,7 +738,7 @@ impl<'a> Parser<'a> {
             self.eat(&Tk::Semi);
             None
         };
-        Fn { ident, generics, receiver, inputs, output, body }
+        Fn { is_const, is_async, is_unsafe, ident, generics, receiver, inputs, output, body }
     }
 
     fn parse_param(&mut self) -> Param {
