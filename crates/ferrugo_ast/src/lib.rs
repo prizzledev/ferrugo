@@ -301,10 +301,21 @@ mod node {
         Try(Box<Expr>),
         /// A closure `|args| body` (optionally `move`).
         Closure(Box<Closure>),
+        /// A struct literal `Path { field: value, .., ..base }`.
+        Struct(Path, Vec<FieldExpr>, Option<Box<Expr>>),
         /// A parenthesised expression `( e )`, preserved so round-tripping is faithful.
         Paren(Box<Expr>),
         /// An expression the parser could not parse.
         Err,
+    }
+
+    /// One field of a struct literal: `x: value` or the shorthand `x`.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct FieldExpr {
+        pub span: Span,
+        pub ident: Ident,
+        pub expr: Box<Expr>,
+        pub shorthand: bool,
     }
 
     /// A closure expression `move |params| -> ret body`.

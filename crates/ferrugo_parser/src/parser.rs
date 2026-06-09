@@ -7,7 +7,7 @@
 
 use ferrugo_ast::{
     Arm, AttrStyle, Attribute, BinOp, BinOpKind, Block, Closure, ClosureParam, ConstItem, Crate, EnumDef,
-    Expr, ExprKind, FieldDef, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam,
+    Expr, ExprKind, FieldDef, FieldExpr, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam,
     GenericParamKind, Generics, Ident,
     ImplItem, Item, ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment,
     RangeLimits, SelfParam, StaticItem, Stmt, StmtKind, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp,
@@ -36,13 +36,16 @@ pub struct Parser<'a> {
     /// When set, it is the effective current token; the underlying real token is consumed
     /// only once this remainder is.
     pending: Option<Token>,
+    /// When set, a `{` after a path is the start of a block (e.g. an `if` body), not a
+    /// struct literal — the classic no-struct-literal-in-condition restriction.
+    no_struct_literal: bool,
 }
 
 impl<'a> Parser<'a> {
     /// Creates a parser over `tokens` (which must end with [`Tk::Eof`]).
     pub fn new(tokens: &'a [Token], edition: Edition, sink: &'a mut dyn DiagnosticSink) -> Parser<'a> {
         let prev_hi = tokens.first().map_or(BytePos(0), |t| t.span.lo);
-        Parser { tokens, pos: 0, prev_hi, edition, sink, pending: None }
+        Parser { tokens, pos: 0, prev_hi, edition, sink, pending: None, no_struct_literal: false }
     }
 
     /// The edition this parser interprets source under.
@@ -1190,6 +1193,57 @@ impl<'a> Parser<'a> {
         self.parse_assign()
     }
 
+    /// Parses an expression in condition position (`if`/`while`/`match`/`for`), where a
+    /// trailing `{` is the construct's block, not a struct literal.
+    fn parse_cond_expr(&mut self) -> Expr {
+        let saved = self.no_struct_literal;
+        self.no_struct_literal = true;
+        let expr = self.parse_expr();
+        self.no_struct_literal = saved;
+        expr
+    }
+
+    /// Runs `f` with the no-struct-literal restriction lifted — used inside any delimited
+    /// sub-expression (parens, call arguments, indices, array/struct bodies), where struct
+    /// literals are always allowed again.
+    fn unrestricted<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.no_struct_literal;
+        self.no_struct_literal = false;
+        let result = f(self);
+        self.no_struct_literal = saved;
+        result
+    }
+
+    fn parse_struct_literal(&mut self, path: Path, lo: BytePos) -> Expr {
+        self.bump(); // `{`
+        let mut fields = Vec::new();
+        let mut base = None;
+        while !self.check(&Tk::CloseBrace) && !self.at_eof() {
+            if self.eat(&Tk::DotDot) {
+                base = Some(Box::new(self.unrestricted(|p| p.parse_expr())));
+                break;
+            }
+            let before = self.pos;
+            let field_lo = self.lo();
+            let ident = self.parse_member();
+            let (expr, shorthand) = if self.eat(&Tk::Colon) {
+                (Box::new(self.unrestricted(|p| p.parse_expr())), false)
+            } else {
+                let path = Path::from_ident(ident.clone());
+                (Box::new(Expr::new(ExprKind::Path(path), ident.span)), true)
+            };
+            fields.push(FieldExpr { span: self.span_from(field_lo), ident, expr, shorthand });
+            if self.pos == before {
+                self.bump();
+            }
+            if !self.eat(&Tk::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tk::CloseBrace);
+        Expr::new(ExprKind::Struct(path, fields, base), self.span_from(lo))
+    }
+
     fn parse_assign(&mut self) -> Expr {
         let lhs = self.parse_range();
         if let Some(compound) = self.assign_op() {
@@ -1350,7 +1404,7 @@ impl<'a> Parser<'a> {
                 }
                 Tk::OpenBracket => {
                     self.bump();
-                    let index = self.parse_expr();
+                    let index = self.unrestricted(|p| p.parse_expr());
                     self.expect(&Tk::CloseBracket);
                     expr = Expr::new(ExprKind::Index(Box::new(expr), Box::new(index)), self.span_from(lo));
                 }
@@ -1380,7 +1434,7 @@ impl<'a> Parser<'a> {
         let mut args = Vec::new();
         while !self.check(&Tk::CloseParen) && !self.at_eof() {
             let before = self.pos;
-            args.push(self.parse_expr());
+            args.push(self.unrestricted(|p| p.parse_expr()));
             if self.pos == before {
                 self.bump();
             }
@@ -1413,7 +1467,7 @@ impl<'a> Parser<'a> {
             }
             Tk::Ident(a) if a == *kw::WHILE => {
                 self.bump();
-                let cond = self.parse_expr();
+                let cond = self.parse_cond_expr();
                 let block = self.parse_block();
                 Expr::new(ExprKind::While(Box::new(cond), Box::new(block)), self.span_from(lo))
             }
@@ -1439,7 +1493,11 @@ impl<'a> Parser<'a> {
             }
             Tk::Ident(_) | Tk::RawIdent(_) => {
                 let path = self.parse_path(PathStyle::Expr);
-                Expr::new(ExprKind::Path(path), self.span_from(lo))
+                if self.check(&Tk::OpenBrace) && !self.no_struct_literal {
+                    self.parse_struct_literal(path, lo)
+                } else {
+                    Expr::new(ExprKind::Path(path), self.span_from(lo))
+                }
             }
             Tk::Or | Tk::OrOr => self.parse_closure(false),
             Tk::OpenBrace => {
@@ -1465,7 +1523,7 @@ impl<'a> Parser<'a> {
         let trailing;
         loop {
             let before = self.pos;
-            elems.push(self.parse_expr());
+            elems.push(self.unrestricted(|p| p.parse_expr()));
             if self.pos == before {
                 self.bump();
             }
@@ -1496,9 +1554,9 @@ impl<'a> Parser<'a> {
         if self.eat(&Tk::CloseBracket) {
             return Expr::new(ExprKind::Array(Vec::new()), self.span_from(lo));
         }
-        let first = self.parse_expr();
+        let first = self.unrestricted(|p| p.parse_expr());
         if self.eat(&Tk::Semi) {
-            let count = self.parse_expr();
+            let count = self.unrestricted(|p| p.parse_expr());
             self.expect(&Tk::CloseBracket);
             return Expr::new(ExprKind::Repeat(Box::new(first), Box::new(count)), self.span_from(lo));
         }
@@ -1508,7 +1566,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             let before = self.pos;
-            elems.push(self.parse_expr());
+            elems.push(self.unrestricted(|p| p.parse_expr()));
             if self.pos == before {
                 self.bump();
             }
@@ -1556,7 +1614,7 @@ impl<'a> Parser<'a> {
     fn parse_if(&mut self) -> Expr {
         let lo = self.lo();
         self.eat_keyword(*kw::IF);
-        let cond = self.parse_expr();
+        let cond = self.parse_cond_expr();
         let then = self.parse_block();
         let els = if self.eat_keyword(*kw::ELSE) {
             if self.at_keyword(*kw::IF) {
@@ -1599,7 +1657,7 @@ impl<'a> Parser<'a> {
         self.eat_keyword(*kw::FOR);
         let pat = self.parse_pat();
         self.eat_keyword(*kw::IN);
-        let iter = self.parse_expr();
+        let iter = self.parse_cond_expr();
         let body = self.parse_block();
         Expr::new(ExprKind::ForLoop(Box::new(pat), Box::new(iter), Box::new(body)), self.span_from(lo))
     }
@@ -1607,7 +1665,7 @@ impl<'a> Parser<'a> {
     fn parse_match(&mut self) -> Expr {
         let lo = self.lo();
         self.eat_keyword(*kw::MATCH);
-        let scrutinee = self.parse_expr();
+        let scrutinee = self.parse_cond_expr();
         self.expect(&Tk::OpenBrace);
         let mut arms = Vec::new();
         while !self.check(&Tk::CloseBrace) && !self.at_eof() {

@@ -217,6 +217,26 @@ mod tests {
     }
 
     #[test]
+    fn struct_literals_round_trip() {
+        assert_structural_idempotent("fn f() -> P { Point { x: 1, y: 2 } }");
+        assert_structural_idempotent("fn f(x: i32, y: i32) -> P { Point { x, y } }");
+        assert_structural_idempotent("fn f(b: P) -> P { Point { x: 1, ..b } }");
+        assert_structural_idempotent("fn f() -> P { Empty {} }");
+        assert_structural_idempotent("fn f() -> P { ns::Outer { inner: Inner { v: 1 } } }");
+    }
+
+    #[test]
+    fn no_struct_literal_in_condition() {
+        // `if cond { .. }` must read `cond` as the condition, not `cond { .. }` as a struct
+        // literal. With the restriction, this is a plain if over a path condition.
+        assert_structural_idempotent("fn f(cond: bool) { if cond { g(); } }");
+        assert_structural_idempotent("fn f(items: V) { for x in items { g(x); } }");
+        assert_structural_idempotent("fn f(s: S) { match s { _ => {} } }");
+        // But inside parens / call args, struct literals are allowed again.
+        assert_structural_idempotent("fn f() { if check(Point { x: 1 }) { g(); } }");
+    }
+
+    #[test]
     fn tuples_arrays_try_closures_round_trip() {
         assert_structural_idempotent("fn f() -> T { (1, 2, 3) }");
         assert_structural_idempotent("fn f() -> T { (1,) }");

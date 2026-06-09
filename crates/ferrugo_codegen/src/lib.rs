@@ -16,8 +16,8 @@
 
 use ferrugo_ast::{
     Arm, AttrStyle, Attribute, Block, Closure, ClosureParam, ConstItem, Crate, EnumDef, Expr, ExprKind,
-    FieldDef, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind, Ident,
-    ImplItem, Item, ItemKind,
+    FieldDef, FieldExpr, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind,
+    Ident, ImplItem, Item, ItemKind,
     Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, SelfParam, StaticItem, Stmt, StmtKind,
     RangeLimits, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant,
     VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate, expr_precedence,
@@ -908,6 +908,7 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
             p.word("?");
         }
         ExprKind::Closure(closure) => emit_closure(closure, p),
+        ExprKind::Struct(path, fields, base) => emit_struct_expr(path, fields, base.as_deref(), p),
         ExprKind::Paren(inner) => {
             p.word("(");
             emit_expr(inner, p);
@@ -915,6 +916,35 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
         }
         ExprKind::Err => p.word("/* error */"),
     }
+}
+
+fn emit_struct_expr(path: &Path, fields: &[FieldExpr], base: Option<&Expr>, p: &mut Printer) {
+    emit_path(path, p);
+    if fields.is_empty() && base.is_none() {
+        p.word(" {}");
+        return;
+    }
+    p.word(" { ");
+    for (i, field) in fields.iter().enumerate() {
+        if i > 0 {
+            p.word(", ");
+        }
+        if field.shorthand {
+            emit_ident(&field.ident, p);
+        } else {
+            emit_ident(&field.ident, p);
+            p.word(": ");
+            emit_expr(&field.expr, p);
+        }
+    }
+    if let Some(base) = base {
+        if !fields.is_empty() {
+            p.word(", ");
+        }
+        p.word("..");
+        emit_expr(base, p);
+    }
+    p.word(" }");
 }
 
 fn emit_closure(closure: &Closure, p: &mut Printer) {
