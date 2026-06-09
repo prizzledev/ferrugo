@@ -9,6 +9,7 @@ description = "Ergonomic AST builders, predicates, structural equality, and exem
 
 [dependencies]
 ferrugo_common.workspace = true
+smallvec.workspace = true
 ferrugo_ast.workspace = true
 ferrugo_visit.workspace = true
 

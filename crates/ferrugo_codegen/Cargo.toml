@@ -10,6 +10,7 @@ description = "A pretty-printer emitting valid, minimally-parenthesised Rust fro
 [dependencies]
 ferrugo_ast.workspace = true
 ferrugo_common.workspace = true
+smallvec.workspace = true
 
 [features]
 default = []

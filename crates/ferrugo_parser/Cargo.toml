@@ -9,6 +9,7 @@ description = "A from-scratch recursive-descent + Pratt parser turning Rust sour
 
 [dependencies]
 ferrugo_common.workspace = true
+smallvec.workspace = true
 ferrugo_lexer.workspace = true
 ferrugo_ast.workspace = true
 

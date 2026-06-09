@@ -113,7 +113,7 @@ pub fn semi(expr: Expr) -> Stmt {
 /// A brace block from statements.
 #[must_use]
 pub fn block(stmts: Vec<Stmt>) -> Block {
-    Block { span: DUMMY_SP, stmts }
+    Block { span: DUMMY_SP, stmts: stmts.into() }
 }
 
 #[cfg(test)]

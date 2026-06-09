@@ -201,4 +201,21 @@ mod tests {
         // It still recovered enough to find both functions.
         assert!(parsed.node.items.len() >= 2);
     }
+
+    #[test]
+    fn small_fns_avoid_heap_allocation_for_their_lists() {
+        // The SmallVec speed pass: a function whose parameter list and body fit inline incurs
+        // no heap allocation for those lists (`spilled()` is false). This is the deterministic
+        // form of the allocation-reduction win, independent of benchmark noise.
+        let parsed = parse_file("fn add(a: i32, b: i32) -> i32 { let s = a + b; s }", ed());
+        let ItemKind::Fn(f) = &parsed.node.items[0].kind else { panic!("expected fn") };
+        assert!(!f.inputs.spilled(), "2 params should stay inline (no heap alloc)");
+        let body = f.body.as_ref().expect("body");
+        assert!(!body.stmts.spilled(), "a 2-statement body should stay inline (no heap alloc)");
+
+        // A larger body spills to the heap, exactly as a Vec always would — correctness intact.
+        let big = parse_file("fn f() { a(); b(); c(); d(); e(); }", ed());
+        let ItemKind::Fn(f) = &big.node.items[0].kind else { panic!("expected fn") };
+        assert!(f.body.as_ref().unwrap().stmts.spilled(), "5 statements exceed the inline buffer");
+    }
 }

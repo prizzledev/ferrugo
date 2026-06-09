@@ -28,6 +28,7 @@ pub use precedence::*;
 #[ferrugo_visit_macros::define]
 mod node {
     use ferrugo_common::{Atom, Span};
+    use smallvec::SmallVec;
 
     // ---- Identifiers and paths -------------------------------------------------------
 
@@ -421,7 +422,7 @@ mod node {
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub struct Block {
         pub span: Span,
-        pub stmts: Vec<Stmt>,
+        pub stmts: SmallVec<[Stmt; 4]>,
     }
 
     /// A statement, optionally with outer attributes (`#[cfg(..)] let x = ..;`).
@@ -561,7 +562,7 @@ mod node {
         pub generics: Generics,
         /// The `self` receiver, for methods.
         pub receiver: Option<SelfParam>,
-        pub inputs: Vec<Param>,
+        pub inputs: SmallVec<[Param; 2]>,
         pub output: Option<Type>,
         /// `None` for a function with no body (e.g. a trait method declaration).
         pub body: Option<Block>,

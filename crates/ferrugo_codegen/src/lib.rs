@@ -1604,7 +1604,7 @@ mod tests {
         );
         let block = Block {
             span: DUMMY_SP,
-            stmts: vec![Stmt { span: DUMMY_SP, attrs: Vec::new(), kind: StmtKind::Expr(Box::new(body_expr)) }],
+            stmts: smallvec::smallvec![Stmt { span: DUMMY_SP, attrs: Vec::new(), kind: StmtKind::Expr(Box::new(body_expr)) }],
         };
         let f = Fn {
             is_const: false,
@@ -1614,7 +1614,7 @@ mod tests {
             ident: mk_ident("add"),
             generics: ferrugo_ast::Generics::default(),
             receiver: None,
-            inputs: vec![param("a"), param("b")],
+            inputs: smallvec::smallvec![param("a"), param("b")],
             output: Some(i32_ty),
             body: Some(block),
         };

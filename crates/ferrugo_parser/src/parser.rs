@@ -20,6 +20,7 @@ use ferrugo_ast::{
 };
 use ferrugo_common::{Atom, BytePos, Diagnostic, DiagnosticSink, Edition, ErrorCode, Span, kw};
 use ferrugo_lexer::{Lit as LexLit, LitKind as LexLitKind, Token, TokenKind as Tk};
+use smallvec::SmallVec;
 
 /// Whether a path is being parsed in type position (`Vec<T>`) or expression position
 /// (`foo::<T>`, where generic arguments require the turbofish `::`).
@@ -857,7 +858,7 @@ impl<'a> Parser<'a> {
         if receiver.is_some() {
             self.eat(&Tk::Comma);
         }
-        let mut inputs = Vec::new();
+        let mut inputs = SmallVec::new();
         while !self.check(&Tk::CloseParen) && !self.at_eof() {
             let before = self.pos;
             inputs.push(self.parse_param());
@@ -946,7 +947,7 @@ impl<'a> Parser<'a> {
     fn parse_block(&mut self) -> Block {
         let lo = self.lo();
         self.expect(&Tk::OpenBrace);
-        let mut stmts = Vec::new();
+        let mut stmts = SmallVec::new();
         while !self.check(&Tk::CloseBrace) && !self.at_eof() {
             let before = self.pos;
             stmts.push(self.parse_stmt());
