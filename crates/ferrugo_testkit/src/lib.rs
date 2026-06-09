@@ -296,6 +296,16 @@ mod tests {
     }
 
     #[test]
+    fn async_unsafe_const_and_await_round_trip() {
+        assert_structural_idempotent("fn f() { unsafe { raw_call(); } }");
+        assert_structural_idempotent("fn f() -> i32 { const { 1 + 2 } }");
+        assert_structural_idempotent("fn f() -> T { async { compute() } }");
+        assert_structural_idempotent("fn f() -> T { async move { use_it(x) } }");
+        assert_structural_idempotent("fn f() -> T { fetch().await }");
+        assert_structural_idempotent("fn f() -> T { client.get(url).await?.body().await }");
+    }
+
+    #[test]
     fn if_let_and_while_let_round_trip() {
         assert_structural_idempotent("fn f(o: O) { if let Some(x) = o { g(x); } }");
         assert_structural_idempotent("fn f(o: O) -> i32 { if let Some(x) = o { x } else { 0 } }");

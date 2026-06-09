@@ -1479,12 +1479,16 @@ impl<'a> Parser<'a> {
                 }
                 Tk::Dot => {
                     self.bump();
-                    let member = self.parse_member();
-                    if self.check(&Tk::OpenParen) {
-                        let args = self.parse_call_args();
-                        expr = Expr::new(ExprKind::MethodCall(Box::new(expr), member, args), self.span_from(lo));
+                    if self.eat_keyword(*kw::AWAIT) {
+                        expr = Expr::new(ExprKind::Await(Box::new(expr)), self.span_from(lo));
                     } else {
-                        expr = Expr::new(ExprKind::Field(Box::new(expr), member), self.span_from(lo));
+                        let member = self.parse_member();
+                        if self.check(&Tk::OpenParen) {
+                            let args = self.parse_call_args();
+                            expr = Expr::new(ExprKind::MethodCall(Box::new(expr), member, args), self.span_from(lo));
+                        } else {
+                            expr = Expr::new(ExprKind::Field(Box::new(expr), member), self.span_from(lo));
+                        }
                     }
                 }
                 Tk::OpenBracket => {
@@ -1586,6 +1590,26 @@ impl<'a> Parser<'a> {
             Tk::Ident(a) if a == *kw::MOVE => {
                 self.bump();
                 self.parse_closure(true)
+            }
+            Tk::Ident(a) if a == *kw::UNSAFE && matches!(self.peek_kind(1), Tk::OpenBrace) => {
+                self.bump();
+                let block = self.parse_block();
+                Expr::new(ExprKind::Unsafe(Box::new(block)), self.span_from(lo))
+            }
+            Tk::Ident(a) if a == *kw::CONST && matches!(self.peek_kind(1), Tk::OpenBrace) => {
+                self.bump();
+                let block = self.parse_block();
+                Expr::new(ExprKind::ConstBlock(Box::new(block)), self.span_from(lo))
+            }
+            Tk::Ident(a)
+                if a == *kw::ASYNC
+                    && (matches!(self.peek_kind(1), Tk::OpenBrace)
+                        || matches!(self.peek_kind(1), Tk::Ident(m) if m == *kw::MOVE)) =>
+            {
+                self.bump();
+                let is_move = self.eat_keyword(*kw::MOVE);
+                let block = self.parse_block();
+                Expr::new(ExprKind::AsyncBlock(is_move, Box::new(block)), self.span_from(lo))
             }
             Tk::Ident(_) | Tk::RawIdent(_) => {
                 let path = self.parse_path(PathStyle::Expr);
@@ -1768,6 +1792,9 @@ impl<'a> Parser<'a> {
             || self.at_keyword(*kw::WHILE)
             || self.at_keyword(*kw::FOR)
             || self.at_keyword(*kw::MATCH)
+            || (self.at_keyword(*kw::UNSAFE) && matches!(self.peek_kind(1), Tk::OpenBrace))
+            || (self.at_keyword(*kw::CONST) && matches!(self.peek_kind(1), Tk::OpenBrace))
+            || (self.at_keyword(*kw::ASYNC) && matches!(self.peek_kind(1), Tk::OpenBrace))
     }
 
     fn parse_for(&mut self) -> Expr {

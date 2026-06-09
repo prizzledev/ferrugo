@@ -280,6 +280,14 @@ mod node {
         WhileLet(Box<Pat>, Box<Expr>, Box<Block>),
         /// A block expression `{ .. }`.
         Block(Box<Block>),
+        /// An `unsafe { .. }` block.
+        Unsafe(Box<Block>),
+        /// A `const { .. }` block.
+        ConstBlock(Box<Block>),
+        /// An `async { .. }` / `async move { .. }` block (the `bool` is `true` for `move`).
+        AsyncBlock(bool, Box<Block>),
+        /// An `expr.await`.
+        Await(Box<Expr>),
         /// `loop { .. }`.
         Loop(Box<Block>),
         /// `while cond { .. }`.

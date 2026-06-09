@@ -843,6 +843,22 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
             emit_block(block, p);
         }
         ExprKind::Block(block) => emit_block(block, p),
+        ExprKind::Unsafe(block) => {
+            p.word("unsafe ");
+            emit_block(block, p);
+        }
+        ExprKind::ConstBlock(block) => {
+            p.word("const ");
+            emit_block(block, p);
+        }
+        ExprKind::AsyncBlock(is_move, block) => {
+            p.word(if *is_move { "async move " } else { "async " });
+            emit_block(block, p);
+        }
+        ExprKind::Await(inner) => {
+            emit_callee(inner, p);
+            p.word(".await");
+        }
         ExprKind::Loop(block) => {
             p.word("loop ");
             emit_block(block, p);
