@@ -12,40 +12,61 @@ use std::hint::black_box;
 /// input so the measurement is dominated by steady-state throughput rather than setup.
 const UNIT: &str = r####"
 use std::collections::HashMap;
+use std::fmt::{self, Display};
 
 const LIMIT: i32 = 1024;
 static mut COUNTER: i32 = 0;
 
-struct Point { x: i32, y: i32 }
-
-enum Shape { Circle(i32), Rect { w: i32, h: i32 }, Empty }
-
-type Id = i32;
-
-fn distance(a: &Point, b: &Point) -> i32 {
-    let dx = a.x - b.x;
-    let dy = a.y - b.y;
-    dx * dx + dy * dy
+pub struct Point<T> {
+    x: T,
+    y: T,
 }
 
-fn classify(n: i32) -> i32 {
-    if n > LIMIT {
-        return n - LIMIT;
-    } else if n < 0 {
-        -n
-    } else {
-        n + 1
+pub enum Shape<T> {
+    Circle(T),
+    Rect { w: T, h: T },
+    Empty,
+}
+
+type Grid<T> = HashMap<i32, Vec<T>>;
+
+impl<T> Point<T> where T: Clone + Display {
+    fn new(x: T, y: T) -> Point<T> {
+        Point { x, y }
+    }
+
+    fn relocate(&mut self, x: T, y: T) {
+        self.x = x;
+        self.y = y;
+    }
+}
+
+trait Area {
+    fn area(&self) -> i32;
+    fn describe(&self) -> i32 {
+        self.area() + 1
+    }
+}
+
+fn classify(shape: &Shape<i32>) -> i32 {
+    match shape {
+        Shape::Circle(r) => r * r * 3,
+        Shape::Rect { w, h } => w * h,
+        Shape::Empty => 0,
     }
 }
 
 fn run(data: &[i32]) -> i32 {
-    let first = data[0];
-    let total = compute(first, LIMIT);
-    if total > 100 {
-        total - 100
-    } else {
-        total + first
+    let mut total = 0;
+    for &value in data {
+        total += value as i64 as i32;
+        if total > LIMIT {
+            break;
+        }
     }
+    let mapped = data.iter().map(|x| x * 2).filter(|x| *x > 0);
+    let bounds = 0..data.len();
+    total + compute(&Point { x: 1, y: 2 }, bounds)
 }
 "####;
 

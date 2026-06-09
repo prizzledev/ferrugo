@@ -217,6 +217,29 @@ mod tests {
     }
 
     #[test]
+    fn binding_modes_round_trip() {
+        assert_structural_idempotent("fn f() { let mut total = 0; }");
+        assert_structural_idempotent("fn f(o: O) { match o { Some(ref x) => g(x), Some(mut y) => h(y), None => {} } }");
+        assert_structural_idempotent("fn f(items: V) { for &value in items { use_it(value); } }");
+    }
+
+    #[test]
+    fn representative_module_round_trips() {
+        // A dense module touching most of the grammar at once.
+        assert_structural_idempotent(
+            "impl<T> Point<T> where T: Clone + Display {\n\
+             fn relocate(&mut self, x: T, y: T) { self.x = x; self.y = y; }\n\
+             fn mapped(&self, data: &[i32]) -> i32 {\n\
+             let mut total = 0;\n\
+             for &v in data { total += v as i64 as i32; }\n\
+             let m = data.iter().map(|x| x * 2).filter(|x| *x > 0);\n\
+             total + compute(&Point { x: 1, y: 2 }, 0..data.len())\n\
+             }\n\
+             }",
+        );
+    }
+
+    #[test]
     fn struct_literals_round_trip() {
         assert_structural_idempotent("fn f() -> P { Point { x: 1, y: 2 } }");
         assert_structural_idempotent("fn f(x: i32, y: i32) -> P { Point { x, y } }");

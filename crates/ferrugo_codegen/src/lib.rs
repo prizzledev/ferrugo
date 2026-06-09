@@ -590,7 +590,15 @@ fn emit_arm(arm: &Arm, p: &mut Printer) {
 
 fn emit_pat(pat: &Pat, p: &mut Printer) {
     match &pat.kind {
-        PatKind::Ident(ident) => emit_ident(ident, p),
+        PatKind::Ident(mode, ident) => {
+            if mode.by_ref {
+                p.word("ref ");
+            }
+            if mode.mutable {
+                p.word("mut ");
+            }
+            emit_ident(ident, p);
+        }
         PatKind::Wild | PatKind::Err => p.word("_"),
         PatKind::Rest => p.word(".."),
         PatKind::Lit(expr) => emit_expr(expr, p),
@@ -1136,7 +1144,7 @@ mod tests {
         let i32_ty = Type { span: DUMMY_SP, kind: TypeKind::Path(Path::from_ident(mk_ident("i32"))) };
         let param = |name: &str| Param {
             span: DUMMY_SP,
-            pat: Pat { span: DUMMY_SP, kind: PatKind::Ident(mk_ident(name)) },
+            pat: Pat { span: DUMMY_SP, kind: PatKind::Ident(ferrugo_ast::BindingMode::default(), mk_ident(name)) },
             ty: i32_ty.clone(),
         };
         let body_expr = bin(

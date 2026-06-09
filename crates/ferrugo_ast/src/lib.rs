@@ -202,11 +202,18 @@ mod node {
         pub kind: PatKind,
     }
 
+    /// The binding mode of an identifier pattern: `ref`/`mut` prefixes.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+    pub struct BindingMode {
+        pub by_ref: bool,
+        pub mutable: bool,
+    }
+
     /// The kinds of pattern.
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
     pub enum PatKind {
-        /// A binding such as `x` (a single-segment path is treated as a binding).
-        Ident(Ident),
+        /// A binding such as `x`, `mut x`, `ref x` (a single-segment path is a binding).
+        Ident(BindingMode, Ident),
         /// The wildcard pattern `_`.
         Wild,
         /// The rest pattern `..`.

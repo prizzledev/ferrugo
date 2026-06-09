@@ -6,7 +6,8 @@
 //! so a single parse surfaces multiple errors. Every loop guarantees forward progress.
 
 use ferrugo_ast::{
-    Arm, AttrStyle, Attribute, BinOp, BinOpKind, Block, Closure, ClosureParam, ConstItem, Crate, EnumDef,
+    Arm, AttrStyle, Attribute, BinOp, BinOpKind, BindingMode, Block, Closure, ClosureParam, ConstItem, Crate,
+    EnumDef,
     Expr, ExprKind, FieldDef, FieldExpr, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam,
     GenericParamKind, Generics, Ident,
     ImplItem, Item, ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment,
@@ -825,6 +826,16 @@ impl<'a> Parser<'a> {
 
     fn parse_pat_no_or(&mut self) -> Pat {
         let lo = self.lo();
+        // `ref` / `mut` / `ref mut` binding modes precede an identifier binding.
+        if self.at_keyword(*kw::REF) || self.at_keyword(*kw::MUT) {
+            let by_ref = self.eat_keyword(*kw::REF);
+            let mutable = self.eat_keyword(*kw::MUT);
+            let ident = self.parse_ident();
+            return Pat {
+                span: self.span_from(lo),
+                kind: PatKind::Ident(BindingMode { by_ref, mutable }, ident),
+            };
+        }
         let kind = match self.cur().kind.clone() {
             Tk::Ident(a) if a == *kw::UNDERSCORE => {
                 self.bump();
@@ -920,7 +931,7 @@ impl<'a> Parser<'a> {
         } else if path.segments.len() == 1 && path.segments.first().is_some_and(|s| s.args.is_none()) {
             // A bare single-segment path is a binding (resolution decides later).
             match path.segments.into_iter().next() {
-                Some(seg) => PatKind::Ident(seg.ident),
+                Some(seg) => PatKind::Ident(BindingMode::default(), seg.ident),
                 None => PatKind::Err,
             }
         } else {
@@ -961,7 +972,8 @@ impl<'a> Parser<'a> {
             let (pat, shorthand) = if self.eat(&Tk::Colon) {
                 (Box::new(self.parse_pat()), false)
             } else {
-                (Box::new(Pat { span: ident.span, kind: PatKind::Ident(ident.clone()) }), true)
+                let kind = PatKind::Ident(BindingMode::default(), ident.clone());
+                (Box::new(Pat { span: ident.span, kind }), true)
             };
             fields.push(FieldPat { span: self.span_from(field_lo), ident, pat, shorthand });
             if self.pos == before {
