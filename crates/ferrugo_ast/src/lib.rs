@@ -310,10 +310,30 @@ mod node {
         Closure(Box<Closure>),
         /// A struct literal `Path { field: value, .., ..base }`.
         Struct(Path, Vec<FieldExpr>, Option<Box<Expr>>),
+        /// A macro invocation `path!(..)` / `path![..]` / `path!{..}`.
+        MacCall(Box<MacCall>),
         /// A parenthesised expression `( e )`, preserved so round-tripping is faithful.
         Paren(Box<Expr>),
         /// An expression the parser could not parse.
         Err,
+    }
+
+    /// A macro invocation. The argument tokens are captured as their raw source text so
+    /// they re-emit verbatim (a structured token stream replaces this in a later phase).
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    pub struct MacCall {
+        pub path: Path,
+        pub delim: MacDelim,
+        /// The raw source text between the delimiters, interned.
+        pub tokens: Atom,
+    }
+
+    /// The delimiter a macro invocation uses.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum MacDelim {
+        Paren,
+        Bracket,
+        Brace,
     }
 
     /// One field of a struct literal: `x: value` or the shorthand `x`.

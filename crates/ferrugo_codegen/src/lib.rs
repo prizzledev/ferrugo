@@ -17,7 +17,7 @@
 use ferrugo_ast::{
     Arm, AttrStyle, Attribute, Block, Closure, ClosureParam, ConstItem, Crate, EnumDef, Expr, ExprKind,
     FieldDef, FieldExpr, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam, GenericParamKind,
-    Ident, ImplItem, Item, ItemKind,
+    Ident, ImplItem, Item, ItemKind, MacCall, MacDelim,
     Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, SelfParam, StaticItem, Stmt, StmtKind,
     RangeLimits, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp, UseTree, UseTreeKind, Variant,
     VariantData, Visibility, VisibilityKind, WhereBounded, WhereClause, WherePredicate, expr_precedence,
@@ -917,6 +917,7 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
         }
         ExprKind::Closure(closure) => emit_closure(closure, p),
         ExprKind::Struct(path, fields, base) => emit_struct_expr(path, fields, base.as_deref(), p),
+        ExprKind::MacCall(mac) => emit_mac_call(mac, p),
         ExprKind::Paren(inner) => {
             p.word("(");
             emit_expr(inner, p);
@@ -924,6 +925,19 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
         }
         ExprKind::Err => p.word("/* error */"),
     }
+}
+
+fn emit_mac_call(mac: &MacCall, p: &mut Printer) {
+    emit_path(&mac.path, p);
+    p.word("!");
+    let (open, close) = match mac.delim {
+        MacDelim::Paren => ("(", ")"),
+        MacDelim::Bracket => ("[", "]"),
+        MacDelim::Brace => ("{", "}"),
+    };
+    p.word(open);
+    p.word(mac.tokens.as_str());
+    p.word(close);
 }
 
 fn emit_struct_expr(path: &Path, fields: &[FieldExpr], base: Option<&Expr>, p: &mut Printer) {

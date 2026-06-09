@@ -10,7 +10,8 @@ use ferrugo_ast::{
     EnumDef,
     Expr, ExprKind, FieldDef, FieldExpr, FieldPat, Fn, GenericArg, GenericArgs, GenericBound, GenericParam,
     GenericParamKind, Generics, Ident,
-    ImplItem, Item, ItemKind, Lifetime, Lit, LitKind, Local, ModItem, Param, Pat, PatKind, Path, PathSegment,
+    ImplItem, Item, ItemKind, Lifetime, Lit, LitKind, Local, MacCall, MacDelim, ModItem, Param, Pat, PatKind,
+    Path, PathSegment,
     RangeLimits, SelfParam, StaticItem, Stmt, StmtKind, StructDef, TraitItem, Type, TypeAlias, TypeKind, UnOp,
     UnOpKind, UseTree, UseTreeKind, Variant, VariantData, Visibility, VisibilityKind, WhereBounded,
     WhereClause, WherePredicate,
@@ -29,6 +30,10 @@ enum PathStyle {
 /// The parser state: a token slice plus a cursor and the diagnostics sink.
 pub struct Parser<'a> {
     tokens: &'a [Token],
+    /// The original source, for capturing raw spans (e.g. macro argument tokens).
+    src: &'a str,
+    /// Global position of `src`'s first byte.
+    base: u32,
     pos: usize,
     prev_hi: BytePos,
     edition: Edition,
@@ -43,10 +48,33 @@ pub struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    /// Creates a parser over `tokens` (which must end with [`Tk::Eof`]).
-    pub fn new(tokens: &'a [Token], edition: Edition, sink: &'a mut dyn DiagnosticSink) -> Parser<'a> {
+    /// Creates a parser over `tokens` (which must end with [`Tk::Eof`]). `src` is the
+    /// original source the tokens were lexed from, with its first byte at `base`.
+    pub fn new(
+        tokens: &'a [Token],
+        src: &'a str,
+        base: BytePos,
+        edition: Edition,
+        sink: &'a mut dyn DiagnosticSink,
+    ) -> Parser<'a> {
         let prev_hi = tokens.first().map_or(BytePos(0), |t| t.span.lo);
-        Parser { tokens, pos: 0, prev_hi, edition, sink, pending: None, no_struct_literal: false }
+        Parser {
+            tokens,
+            src,
+            base: base.0,
+            pos: 0,
+            prev_hi,
+            edition,
+            sink,
+            pending: None,
+            no_struct_literal: false,
+        }
+    }
+
+    fn text_between(&self, lo: BytePos, hi: BytePos) -> &str {
+        let a = lo.0.saturating_sub(self.base) as usize;
+        let b = hi.0.saturating_sub(self.base) as usize;
+        self.src.get(a..b).unwrap_or("")
     }
 
     /// The edition this parser interprets source under.
@@ -1256,6 +1284,45 @@ impl<'a> Parser<'a> {
         Expr::new(ExprKind::Struct(path, fields, base), self.span_from(lo))
     }
 
+    /// Captures a macro's argument delimiter and the raw source text between the
+    /// delimiters, skipping a balanced token tree.
+    fn parse_mac_args(&mut self) -> (MacDelim, Atom) {
+        let delim = match self.cur().kind {
+            Tk::OpenParen => MacDelim::Paren,
+            Tk::OpenBracket => MacDelim::Bracket,
+            Tk::OpenBrace => MacDelim::Brace,
+            _ => {
+                self.err_expected("a macro delimiter `(`, `[`, or `{`");
+                return (MacDelim::Paren, Atom::new(""));
+            }
+        };
+        let open = self.bump();
+        let inner_start = open.span.hi;
+        let mut depth = 1u32;
+        let mut inner_end = inner_start;
+        while !self.at_eof() {
+            match self.cur().kind {
+                Tk::OpenParen | Tk::OpenBracket | Tk::OpenBrace => {
+                    depth += 1;
+                    self.bump();
+                }
+                Tk::CloseParen | Tk::CloseBracket | Tk::CloseBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        inner_end = self.cur().span.lo;
+                        self.bump();
+                        break;
+                    }
+                    self.bump();
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+        (delim, Atom::new(self.text_between(inner_start, inner_end)))
+    }
+
     fn parse_assign(&mut self) -> Expr {
         let lhs = self.parse_range();
         if let Some(compound) = self.assign_op() {
@@ -1505,7 +1572,14 @@ impl<'a> Parser<'a> {
             }
             Tk::Ident(_) | Tk::RawIdent(_) => {
                 let path = self.parse_path(PathStyle::Expr);
-                if self.check(&Tk::OpenBrace) && !self.no_struct_literal {
+                if self.check(&Tk::Not) {
+                    self.bump(); // `!`
+                    let (delim, tokens) = self.parse_mac_args();
+                    Expr::new(
+                        ExprKind::MacCall(Box::new(MacCall { path, delim, tokens })),
+                        self.span_from(lo),
+                    )
+                } else if self.check(&Tk::OpenBrace) && !self.no_struct_literal {
                     self.parse_struct_literal(path, lo)
                 } else {
                     Expr::new(ExprKind::Path(path), self.span_from(lo))

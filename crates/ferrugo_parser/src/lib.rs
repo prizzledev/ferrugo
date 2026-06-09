@@ -63,7 +63,7 @@ impl<T> Parsed<T> {
 pub fn parse_file(src: &str, edition: Edition) -> Parsed<Crate> {
     let mut handler = Handler::new();
     let tokens = ferrugo_lexer::tokenize_only(src, BytePos(0), &mut handler);
-    let node = Parser::new(&tokens, edition, &mut handler).parse_crate();
+    let node = Parser::new(&tokens, src, BytePos(0), edition, &mut handler).parse_crate();
     Parsed { node, diagnostics: handler.into_diagnostics() }
 }
 
@@ -72,7 +72,7 @@ pub fn parse_file(src: &str, edition: Edition) -> Parsed<Crate> {
 pub fn parse_expr(src: &str, edition: Edition) -> Parsed<Expr> {
     let mut handler = Handler::new();
     let tokens = ferrugo_lexer::tokenize_only(src, BytePos(0), &mut handler);
-    let node = Parser::new(&tokens, edition, &mut handler).parse_expr_entry();
+    let node = Parser::new(&tokens, src, BytePos(0), edition, &mut handler).parse_expr_entry();
     Parsed { node, diagnostics: handler.into_diagnostics() }
 }
 
@@ -81,7 +81,7 @@ pub fn parse_expr(src: &str, edition: Edition) -> Parsed<Expr> {
 pub fn parse_item(src: &str, edition: Edition) -> Parsed<Item> {
     let mut handler = Handler::new();
     let tokens = ferrugo_lexer::tokenize_only(src, BytePos(0), &mut handler);
-    let node = Parser::new(&tokens, edition, &mut handler).parse_item_entry();
+    let node = Parser::new(&tokens, src, BytePos(0), edition, &mut handler).parse_item_entry();
     Parsed { node, diagnostics: handler.into_diagnostics() }
 }
 

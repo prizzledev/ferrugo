@@ -217,6 +217,17 @@ mod tests {
     }
 
     #[test]
+    fn macro_invocations_round_trip() {
+        assert_structural_idempotent("fn f() { println!(\"hello {}\", name); }");
+        assert_structural_idempotent("fn f() -> V { vec![1, 2, 3] }");
+        assert_structural_idempotent("fn f() { assert_eq!(a, b); }");
+        // Nested delimiters inside the macro body are balanced correctly.
+        assert_structural_idempotent("fn f() -> V { vec![(1, 2), [3, 4], foo(5)] }");
+        assert_structural_idempotent("fn f() -> S { format!(\"{}-{}\", x, y) }");
+        assert_structural_idempotent("fn f() { m!{ a + b }; }");
+    }
+
+    #[test]
     fn binding_modes_round_trip() {
         assert_structural_idempotent("fn f() { let mut total = 0; }");
         assert_structural_idempotent("fn f(o: O) { match o { Some(ref x) => g(x), Some(mut y) => h(y), None => {} } }");
