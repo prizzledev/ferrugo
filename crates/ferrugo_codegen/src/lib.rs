@@ -1030,8 +1030,29 @@ fn emit_expr(expr: &Expr, p: &mut Printer) {
         }
         ExprKind::Match(scrutinee, arms) => emit_match(scrutinee, arms, p),
         ExprKind::Return(value) => emit_keyword_value("return", value.as_deref(), p),
-        ExprKind::Break(value) => emit_keyword_value("break", value.as_deref(), p),
-        ExprKind::Continue => p.word("continue"),
+        ExprKind::Break(label, value) => {
+            p.word("break");
+            if let Some(label) = label {
+                p.word(" ");
+                emit_lifetime(label, p);
+            }
+            if let Some(value) = value {
+                p.word(" ");
+                emit_expr(value, p);
+            }
+        }
+        ExprKind::Continue(label) => {
+            p.word("continue");
+            if let Some(label) = label {
+                p.word(" ");
+                emit_lifetime(label, p);
+            }
+        }
+        ExprKind::Labeled(label, inner) => {
+            emit_lifetime(label, p);
+            p.word(": ");
+            emit_expr(inner, p);
+        }
         ExprKind::Assign(place, value) => {
             emit_expr(place, p);
             p.word(" = ");

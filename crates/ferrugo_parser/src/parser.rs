@@ -1190,6 +1190,11 @@ impl<'a> Parser<'a> {
         TypeKind::BareFn(inputs, output)
     }
 
+    /// Parses an optional loop label (`'name`, without a trailing `:`).
+    fn parse_opt_label(&mut self) -> Option<Lifetime> {
+        if matches!(self.cur().kind, Tk::Lifetime(_)) { self.parse_opt_lifetime() } else { None }
+    }
+
     fn parse_opt_lifetime(&mut self) -> Option<Lifetime> {
         if let Tk::Lifetime(name) = self.cur().kind {
             let lo = self.lo();
@@ -1709,12 +1714,23 @@ impl<'a> Parser<'a> {
             }
             Tk::Ident(a) if a == *kw::BREAK => {
                 self.bump();
+                let label = self.parse_opt_label();
                 let value = self.parse_optional_expr_value();
-                Expr::new(ExprKind::Break(value), self.span_from(lo))
+                Expr::new(ExprKind::Break(label, value), self.span_from(lo))
             }
             Tk::Ident(a) if a == *kw::CONTINUE => {
                 self.bump();
-                Expr::new(ExprKind::Continue, self.span_from(lo))
+                let label = self.parse_opt_label();
+                Expr::new(ExprKind::Continue(label), self.span_from(lo))
+            }
+            Tk::Lifetime(_) if matches!(self.peek_kind(1), Tk::Colon) => {
+                let label = self.parse_opt_label().unwrap_or(Lifetime {
+                    span: self.span_from(lo),
+                    ident: Ident { name: Atom::new(""), span: self.span_from(lo), is_raw: false },
+                });
+                self.expect(&Tk::Colon);
+                let inner = self.parse_primary();
+                Expr::new(ExprKind::Labeled(label, Box::new(inner)), self.span_from(lo))
             }
             Tk::Ident(a) if a == *kw::MOVE => {
                 self.bump();
@@ -1950,6 +1966,7 @@ impl<'a> Parser<'a> {
             || (self.at_keyword(*kw::UNSAFE) && matches!(self.peek_kind(1), Tk::OpenBrace))
             || (self.at_keyword(*kw::CONST) && matches!(self.peek_kind(1), Tk::OpenBrace))
             || (self.at_keyword(*kw::ASYNC) && matches!(self.peek_kind(1), Tk::OpenBrace))
+            || (matches!(self.cur().kind, Tk::Lifetime(_)) && matches!(self.peek_kind(1), Tk::Colon))
     }
 
     fn parse_for(&mut self) -> Expr {

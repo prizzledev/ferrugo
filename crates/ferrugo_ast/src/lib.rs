@@ -310,10 +310,12 @@ mod node {
         Match(Box<Expr>, Vec<Arm>),
         /// `return` with an optional value.
         Return(Option<Box<Expr>>),
-        /// `break` with an optional value.
-        Break(Option<Box<Expr>>),
-        /// `continue`.
-        Continue,
+        /// `break` with an optional label and value.
+        Break(Option<Lifetime>, Option<Box<Expr>>),
+        /// `continue` with an optional label.
+        Continue(Option<Lifetime>),
+        /// A label applied to a loop or block, as in `'outer: loop { .. }`.
+        Labeled(Lifetime, Box<Expr>),
         /// An assignment `place = value`.
         Assign(Box<Expr>, Box<Expr>),
         /// A compound assignment `place += value` (the [`BinOp`] is the underlying op).

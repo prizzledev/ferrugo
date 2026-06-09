@@ -127,6 +127,15 @@ fn main() {
     }
 
     #[test]
+    fn labeled_loops_round_trip() {
+        assert_structural_idempotent("fn f() { 'outer: loop { break 'outer; } }");
+        assert_structural_idempotent("fn f() { 'a: while c() { continue 'a; } }");
+        assert_structural_idempotent("fn f(v: V) { 'l: for x in v { if done(x) { break 'l; } } }");
+        assert_structural_idempotent("fn f() -> i32 { 'b: loop { break 'b 42; } }");
+        assert_structural_idempotent("fn f() { 'block: { do_thing(); } }");
+    }
+
+    #[test]
     fn control_flow_and_postfix_round_trip() {
         assert_structural_idempotent("fn f(v: i32) -> i32 { if v > 0 { v } else { -v } }");
         assert_structural_idempotent("fn f() { while cond() { step(); } }");
